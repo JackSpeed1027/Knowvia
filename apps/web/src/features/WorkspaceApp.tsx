@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { BookOpen, Folder, House, Inbox, Layers3, LibraryBig, PanelLeft, Tags } from "lucide-react";
+import { BookOpen, Folder, House, Inbox, Layers3, LibraryBig, PanelLeft, Settings, Tags } from "lucide-react";
 import { Modal, Section } from "../components/shared";
 import { AuthDebug } from "./AuthDebug";
 import { AuthRequestError, logout, readSession, SESSION_CHANGE_KEY, type AuthSession } from "../services/authApi";
 import { libraryApi, workspaceError, type LibraryApi, type Folder as FolderRecord, type Tag } from "../services/libraryDebugApi";
 import { WorkspaceResources } from "./WorkspaceResources";
+import { ModelSettings } from "./ModelSettings";
 
 type SessionState = { kind: "loading" } | { kind: "guest" } | { kind: "error" }
   | { kind: "ready"; session: AuthSession };
@@ -75,6 +76,7 @@ const destinations = [
   ["resources", "全部资料", LibraryBig],
   ["folders", "我的专题", Folder],
   ["tags", "标签管理", Tags],
+  ["settings", "设置", Settings],
 ] as const;
 
 function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; path: string; onSignedOut: () => void }) {
@@ -161,7 +163,8 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
         <div className="content real-workspace">
           <header>
             <h1>{title}</h1>
-            <button type="button" className="primary" onClick={() => { setNotice(""); setImporting(true); }}>收藏网页</button>
+            {page !== "settings" &&
+              <button type="button" className="primary" onClick={() => { setNotice(""); setImporting(true); }}>收藏网页</button>}
           </header>
           {notice && <p role="status">{notice}</p>}
           {error && <p role="alert">{error} <button type="button" onClick={() => {
@@ -169,7 +172,7 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
             setRevision((value) => value + 1);
             setCatalogRevision((value) => value + 1);
           }}>重试</button></p>}
-          {showResources ? (
+          {page === "settings" ? <ModelSettings onExpired={onSignedOut} /> : showResources ? (
             <WorkspaceResources key={path} api={api} view={page === "inbox" ? "inbox" : "resources"}
               folderId={page === "folders" ? folderId : undefined}
               initialTagId={page === "resources" ? folderId : undefined} folders={folders} tags={tags} revision={revision}

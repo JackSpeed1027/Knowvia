@@ -3,7 +3,7 @@ package com.knowvia.core.reading;
 import java.util.List;
 import java.util.UUID;
 
-import com.knowvia.core.model.ChatModel;
+import com.knowvia.core.model.WorkspaceModels;
 import com.knowvia.core.webcontent.WebContentService;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -14,9 +14,9 @@ import org.springframework.web.server.ResponseStatusException;
 public class ReadingAssistanceService {
     private final ReadingAssistanceRepository jobs;
     private final WebContentService content;
-    private final ChatModel model;
+    private final WorkspaceModels model;
 
-    ReadingAssistanceService(ReadingAssistanceRepository jobs, WebContentService content, ChatModel model) {
+    ReadingAssistanceService(ReadingAssistanceRepository jobs, WebContentService content, WorkspaceModels model) {
         this.jobs = jobs;
         this.content = content;
         this.model = model;
@@ -33,14 +33,14 @@ public class ReadingAssistanceService {
         if (version == null || !version.equals(expectedVersion)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "正文已变化或暂无可用正文");
         }
-        if (model.configured()) {
+        if (model.configured(workspace)) {
             jobs.enqueue(workspace, resource, version, source.updatedAt());
         }
         return read(workspace, resource);
     }
 
     private View view(UUID workspace, UUID resource, String version) {
-        boolean configured = model.configured();
+        boolean configured = model.configured(workspace);
         var saved = jobs.find(workspace, resource).orElse(null);
         if (saved == null) {
             return new View("not_started", configured, configured && version != null, null, null, null, version);

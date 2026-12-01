@@ -6,6 +6,9 @@ server:
         secure: false
 
 knowvia:
+  model:
+    # 本地首次保存时自动生成文件，重启读取同一份主密钥。
+    vault-key-file: ${user.home}/.knowvia/model-vault.key
   auth:
     public-origin: ${APP_PUBLIC_ORIGIN:http://127.0.0.1:8080}
     from: ${AUTH_MAIL_FROM:knowvia@example.test}

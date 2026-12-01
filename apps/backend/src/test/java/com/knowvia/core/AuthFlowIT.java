@@ -1,7 +1,9 @@
 package com.knowvia.core;
 
 import java.net.CookieManager;
+import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,8 +15,10 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
+import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.server.context.ConfigurableWebServerApplicationContext;
 import org.springframework.context.annotation.Bean;
@@ -32,6 +36,7 @@ class AuthFlowIT {
     private static final Pattern LINK_TOKEN = Pattern.compile("/verify-email\\?token=([A-Za-z0-9_-]{43})");
     private static final Pattern FORM_CSRF = Pattern.compile("name=\"_csrf\" value=\"([^\"]+)\"");
     private final ObjectMapper json = new ObjectMapper();
+    @TempDir Path temporaryFiles;
 
     @Test
     void deliversMailVerifiesTwoAccountsAndIsolatesJdbcSessions() throws Exception {
@@ -39,11 +44,7 @@ class AuthFlowIT {
         String schema = "b2_it_" + suffix;
         String aliceEmail = "alice-" + suffix + "@example.test";
         String bobEmail = "bob-" + suffix + "@example.test";
-        try (var app = (ConfigurableWebServerApplicationContext) new SpringApplicationBuilder(KnowviaApplication.class, FixturePages.class)
-                .profiles("local")
-                .run("--server.port=0", "--spring.flyway.schemas=" + schema,
-                        "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
-                        "--knowvia.reading-assistance.poll-delay-ms=80")) {
+        try (var provider = new DeepSeekFixture(); var app = start(schema, provider)) {
             String origin = "http://127.0.0.1:" + app.getWebServer().getPort();
             var jdbc = app.getBean(JdbcClient.class);
             try (var alice = new Client(origin); var bob = new Client(origin)) {
@@ -108,6 +109,7 @@ class AuthFlowIT {
                         .isEqualTo(UUID.fromString(bobUser.get("id").asString()));
 
                 verifyLibraryIsolation(alice, bob, aliceWorkspace, bobWorkspace, jdbc);
+                verifyModelSettings(alice, bob, bobWorkspace, jdbc);
 
                 String oldSession = alice.sessionId();
                 assertThat(alice.post("/api/v1/auth/logout", "", true).statusCode()).isEqualTo(204);
@@ -115,6 +117,92 @@ class AuthFlowIT {
                 assertThat(alice.getWithSession("/api/v1/auth/me", oldSession).statusCode()).isEqualTo(401);
                 assertThat(bob.get("/api/v1/auth/me").statusCode()).isEqualTo(200);
             }
+        }
+        // 重新启动应用上下文并重新登录，验证原数据库密文可由同一份本地自动生成的主密钥解密。
+        try (var provider = new DeepSeekFixture(); var restarted = start(schema, provider);
+             var bob = new Client("http://127.0.0.1:" + restarted.getWebServer().getPort())) {
+            assertThat(bob.post("/api/v1/auth/login", credentials(bobEmail), true).statusCode()).isEqualTo(204);
+            String model = "/api/v1/me/workspace/model";
+            assertThat(json.readTree(bob.get(model).body()).path("configured").asBoolean()).isTrue();
+            assertThat(json.readTree(bob.post(model + "/test", "", true).body()).path("connected").asBoolean()).isTrue();
+        }
+    }
+
+    private ConfigurableWebServerApplicationContext start(String schema, DeepSeekFixture provider) {
+        return (ConfigurableWebServerApplicationContext) new SpringApplicationBuilder(KnowviaApplication.class, FixturePages.class)
+                .profiles("local")
+                .run("--server.port=0", "--spring.flyway.schemas=" + schema,
+                        "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
+                        "--knowvia.reading-assistance.poll-delay-ms=80", "--knowvia.model.deepseek-base-url=" + provider.base(),
+                        "--knowvia.model.vault-master-key=", "--knowvia.model.vault-key-file=" + temporaryFiles.resolve("vault.key"));
+    }
+
+    /** 隔离数据库与 HTTP 夹具端到端验证凭据、权限、故障与后台调用。 */
+    private void verifyModelSettings(Client alice, Client bob, String bobWorkspace, JdbcClient jdbc) throws Exception {
+        String settings = "/api/v1/me/workspace/model";
+        String test = settings + "/test";
+        assertThat(alice.post(settings, "{\"apiKey\":\"fixture-alpha\"}", false).statusCode()).isEqualTo(403);
+        var saved = alice.post(settings, "{\"apiKey\":\"fixture-alpha\",\"workspaceId\":\"" + bobWorkspace + "\"}", true);
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(saved.body()).doesNotContain("fixture-alpha");
+        assertThat(json.readTree(alice.get(settings).body()).path("configured").asBoolean()).isTrue();
+        assertThat(json.readTree(bob.get(settings).body()).path("configured").asBoolean()).isFalse();
+        assertThat(json.readTree(alice.post(test, "", true).body()).path("connected").asBoolean()).isTrue();
+        assertThat(bob.post(settings, "{\"apiKey\":\"fixture-beta\"}", true).statusCode()).isEqualTo(200);
+        assertThat(alice.post(settings, "{\"apiKey\":\"fixture-invalid\"}", true).statusCode()).isEqualTo(200);
+        assertThat(json.readTree(alice.post(test, "", true).body()).path("errorCode").asString()).isEqualTo("model_auth");
+        assertThat(json.readTree(bob.post(test, "", true).body()).path("connected").asBoolean()).isTrue();
+        var stored = jdbc.sql("SELECT encrypted_key FROM workspace_model_credential WHERE workspace_id=:space")
+                .param("space", UUID.fromString(bobWorkspace)).query((row, index) -> row.getBytes(1)).single();
+        assertThat(stored).hasSize("fixture-beta".length() + 28).isNotEqualTo("fixture-beta".getBytes(StandardCharsets.UTF_8));
+        String base = "/api/v1/workspaces/" + bobWorkspace + "/resources";
+        var item = bob.post(base, "{\"url\":\"https://example.test/byok\"}", true);
+        assertThat(item.statusCode()).isEqualTo(201);
+        String resource = base + "/" + json.readTree(item.body()).path("resource").path("id").asString();
+        String version = awaitContent(bob, resource, "ready").path("bodyVersion").asString();
+        String endpoint = resource + "/reading-assistance";
+        assertThat(bob.post(endpoint, json.createObjectNode().put("bodyVersion", version).toString(), true).statusCode()).isEqualTo(200);
+        assertThat(awaitReading(bob, endpoint, "ready").path("model").asString()).isEqualTo("fixture-bob-model");
+    }
+
+    private static final class DeepSeekFixture implements AutoCloseable {
+        private final HttpServer server;
+
+        DeepSeekFixture() throws Exception {
+            server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+            server.createContext("/models", exchange -> {
+                try (exchange) {
+                    String auth = exchange.getRequestHeaders().getFirst("Authorization");
+                    boolean accepted = "Bearer fixture-alpha".equals(auth) || "Bearer fixture-beta".equals(auth);
+                    byte[] payload = "{\"data\":[{\"id\":\"deepseek-flash\"}]}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(accepted ? 200 : 401, payload.length);
+                    exchange.getResponseBody().write(payload);
+                }
+            });
+            server.createContext("/chat/completions", exchange -> {
+                try (exchange) {
+                    boolean accepted = "Bearer fixture-beta".equals(exchange.getRequestHeaders().getFirst("Authorization"));
+                    exchange.getRequestBody().readAllBytes();
+                    var output = new ObjectMapper();
+                    var reply = output.createObjectNode().put("model", "fixture-bob-model");
+                    reply.putArray("choices").addObject().putObject("message").put("content", """
+                            {"summary":"当前空间模型返回的梗概。","points":[{"text":"原文提取","paragraph":1}],"navigation":[]}
+                            """);
+                    byte[] payload = output.writeValueAsBytes(reply);
+                    exchange.sendResponseHeaders(accepted ? 200 : 401, payload.length);
+                    exchange.getResponseBody().write(payload);
+                }
+            });
+            server.start();
+        }
+
+        String base() {
+            return "http://127.0.0.1:" + server.getAddress().getPort() + "/";
+        }
+
+        @Override
+        public void close() {
+            server.stop(0);
         }
     }
 

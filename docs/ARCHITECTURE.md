@@ -145,6 +145,7 @@ Knowvia/
 - **AgentTask / TaskStep / Checkpoint** — 持久化长任务、步骤与可恢复状态。
 - **TaskInstructionUpdate** — 追加指令、收到或应用状态和应用步骤引用。
 - **ProviderCredential / ModelPreference** — 加密凭据及简单 / 快速、复杂 / 深入偏好。
+  首版网页凭据按私有工作空间写入 `workspace_model_credential`，使用 AES-GCM 并绑定空间 ID。阅读任务按持久化的空间归属取用个人凭据，缺省时可沿用部署端默认模型。主密钥与数据库分开保存。
 - **ExportTarget / ExportMapping / ExportRecord** — GitHub 仓库与目录映射、最后已知文件 SHA 和提交结果。
 - **Notification** — 事件及带类型的目标，包括页面或标签页与业务记录 ID。
 

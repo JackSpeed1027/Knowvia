@@ -28,6 +28,11 @@ server:
 
 knowvia:
   model:
+    # 网页只接官方 DeepSeek。主密钥由部署端保管，独立于用户填写的 API 密钥。
+    vault-master-key: ${KNOWVIA_MODEL_MASTER_KEY:}
+    vault-key-file: ""
+    deepseek-base-url: https://api.deepseek.com/
+    deepseek-model: ${KNOWVIA_DEEPSEEK_MODEL:deepseek-flash}
     # 地址和模型留空时禁用生成。本地服务可使用空密钥。
     base-url: ${KNOWVIA_MODEL_BASE_URL:}
     name: ${KNOWVIA_MODEL_NAME:}

@@ -9,6 +9,7 @@ const failureMessages: Record<string, string> = {
   model_unavailable: "暂时无法连接模型服务。",
   model_request: "模型服务未接受请求，请检查模型名称及协议配置。",
   invalid_output: "模型返回的内容或段落引用不符合要求。",
+  credential_unavailable: "暂时无法读取工作空间的 API 密钥，请检查服务器加密配置。",
   worker_interrupted: "生成多次中断，任务已结束。",
 };
 
@@ -70,7 +71,7 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
     <section className="reading-assistance" aria-label="AI 阅读辅助">
       <h3>AI 阅读辅助</h3>
       {!view && !error && <p role="status">正在读取生成状态…</p>}
-      {view && !view.configured && <p>尚未配置可用的模型接口。你仍可阅读全文。</p>}
+      {view && !view.configured && <p>尚未配置模型。前往 <a href="#/settings">AI 模型设置</a> 保存密钥。</p>}
       {view && !matchingSource && (
         <p>正文版本已更新。 <button type="button" onClick={onRefreshBody}>刷新正文</button></p>
       )}

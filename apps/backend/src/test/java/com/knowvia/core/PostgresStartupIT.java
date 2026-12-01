@@ -49,12 +49,12 @@ class PostgresStartupIT {
                 .list();
         assertThat(tables).contains("app_user", "workspace", "email_verification_token", "spring_session",
                 "spring_session_attributes", "flyway_schema_history", "folder", "tag", "resource", "resource_folder", "resource_tag",
-                "web_content", "reading_assistance");
+                "web_content", "reading_assistance", "workspace_model_credential");
         // 新旧数据库均按版本迁移，重复启动不会重建正文表。
-        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8') and success")
+        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9') and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(8);
+        assertThat(migrations).isEqualTo(9);
         var description = jdbc.sql("""
                 SELECT col_description(to_regclass(:table), a.attnum)
                 FROM pg_attribute a WHERE a.attrelid = to_regclass(:table) AND a.attname = 'organization_status'
@@ -67,6 +67,11 @@ class PostgresStartupIT {
                     AND col_description(a.attrelid, a.attnum) IS NOT NULL
                 """).param("table", schema + ".reading_assistance").query(Long.class).single();
         assertThat(readingComments).isEqualTo(11);
+        var credentialComment = jdbc.sql("""
+                SELECT col_description(to_regclass(:table), attnum)
+                FROM pg_attribute WHERE attrelid=to_regclass(:table) AND attname='encrypted_key'
+                """).param("table", schema + ".workspace_model_credential").query(String.class).single();
+        assertThat(credentialComment).contains("密文", "空间");
 
         var uri = URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + "/api/v1/health");
         var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build();
