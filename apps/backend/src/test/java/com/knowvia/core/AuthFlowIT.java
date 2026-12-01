@@ -1,0 +1,479 @@
+package com.knowvia.core;
+
+import java.net.CookieManager;
+import java.nio.charset.StandardCharsets;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Pattern;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.server.context.ConfigurableWebServerApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import tools.jackson.databind.ObjectMapper;
+import com.knowvia.core.webcontent.WebPageFetcher;
+import com.knowvia.core.model.ChatModel;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+class AuthFlowIT {
+    private static final String PASSWORD = "test-password-knowvia";
+    private static final Pattern LINK_TOKEN = Pattern.compile("/verify-email\\?token=([A-Za-z0-9_-]{43})");
+    private static final Pattern FORM_CSRF = Pattern.compile("name=\"_csrf\" value=\"([^\"]+)\"");
+    private final ObjectMapper json = new ObjectMapper();
+
+    @Test
+    void deliversMailVerifiesTwoAccountsAndIsolatesJdbcSessions() throws Exception {
+        String suffix = UUID.randomUUID().toString().replace("-", "");
+        String schema = "b2_it_" + suffix;
+        String aliceEmail = "alice-" + suffix + "@example.test";
+        String bobEmail = "bob-" + suffix + "@example.test";
+        try (var app = (ConfigurableWebServerApplicationContext) new SpringApplicationBuilder(KnowviaApplication.class, FixturePages.class)
+                .profiles("local")
+                .run("--server.port=0", "--spring.flyway.schemas=" + schema,
+                        "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
+                        "--knowvia.reading-assistance.poll-delay-ms=80")) {
+            String origin = "http://127.0.0.1:" + app.getWebServer().getPort();
+            var jdbc = app.getBean(JdbcClient.class);
+            try (var alice = new Client(origin); var bob = new Client(origin)) {
+                assertThat(alice.get("/api/v1/auth/me").statusCode()).isEqualTo(401);
+                assertThat(alice.get("/api/v1/me/workspace").statusCode()).isEqualTo(401);
+                assertThat(alice.post("/api/v1/auth/register", credentials(aliceEmail), false).statusCode()).isEqualTo(403);
+                assertThat(alice.post("/api/v1/auth/register", credentials(aliceEmail), true).statusCode()).isEqualTo(202);
+                assertThat(alice.post("/api/v1/auth/register", credentials(aliceEmail.toUpperCase(java.util.Locale.ROOT)), true)
+                        .statusCode()).isEqualTo(202);
+                assertThat(alice.post("/api/v1/auth/login", credentials(aliceEmail), true).statusCode()).isEqualTo(401);
+
+                String aliceToken = mailToken(aliceEmail);
+                var page = alice.get("/verify-email?token=" + aliceToken);
+                assertThat(page.statusCode()).isEqualTo(200);
+                assertThat(alice.post("/api/v1/auth/login", credentials(aliceEmail), true).statusCode()).isEqualTo(401);
+                String formToken = match(FORM_CSRF, page.body());
+                assertThat(alice.form("/verify-email", "token=" + aliceToken + "&_csrf=" + formToken).statusCode()).isEqualTo(200);
+                assertThat(alice.post("/api/v1/auth/verify-email", verification(aliceToken), true).statusCode()).isEqualTo(400);
+                assertThat(alice.get("/api/v1/auth/me").statusCode()).isEqualTo(401);
+
+                assertThat(bob.post("/api/v1/auth/register", credentials(bobEmail), true).statusCode()).isEqualTo(202);
+                String expired = mailToken(bobEmail);
+                jdbc.sql("""
+                        UPDATE email_verification_token SET expires_at = now() - interval '1 second',
+                            issued_at = now() - interval '2 minutes'
+                        WHERE user_id = (SELECT id FROM app_user WHERE normalized_email = :email)
+                        """).param("email", bobEmail).update();
+                assertThat(bob.post("/api/v1/auth/verify-email", verification(expired), true).statusCode()).isEqualTo(400);
+                assertThat(bob.post("/api/v1/auth/verification/resend", "{\"email\":\"" + bobEmail + "\"}", true)
+                        .statusCode()).isEqualTo(202);
+                String bobToken = mailToken(bobEmail, expired);
+                try (var secondVerifier = new Client(origin); var callers = Executors.newFixedThreadPool(2)) {
+                    var first = callers.submit(() -> bob.post("/api/v1/auth/verify-email", verification(bobToken), true).statusCode());
+                    var second = callers.submit(() ->
+                            secondVerifier.post("/api/v1/auth/verify-email", verification(bobToken), true).statusCode());
+                    assertThat(List.of(first.get(), second.get())).containsExactlyInAnyOrder(204, 400);
+                }
+
+                String previousSession = alice.sessionId();
+                assertThat(alice.post("/api/v1/auth/login", credentials(aliceEmail).replace(PASSWORD, "wrong"), true)
+                        .statusCode()).isEqualTo(401);
+                assertThat(alice.post("/api/v1/auth/login", credentials(aliceEmail), true).statusCode()).isEqualTo(204);
+                assertThat(alice.sessionId()).isNotEqualTo(previousSession);
+                assertThat(bob.post("/api/v1/auth/login", credentials(bobEmail), true).statusCode()).isEqualTo(204);
+                for (var account : List.of(alice, bob)) {
+                    assertThat(account.get("/api/v1/auth/me").statusCode()).isEqualTo(200);
+                    assertThat(account.get("/api/v1/me/workspace").statusCode()).isEqualTo(200);
+                }
+                var aliceUser = json.readTree(alice.get("/api/v1/auth/me").body());
+                var bobUser = json.readTree(bob.get("/api/v1/auth/me").body());
+                assertThat(aliceUser.get("email").asString()).isEqualTo(aliceEmail);
+                assertThat(bobUser.get("email").asString()).isEqualTo(bobEmail);
+                assertThat(aliceUser.has("password")).isFalse();
+                var aliceWorkspace = json.readTree(alice.get("/api/v1/me/workspace").body()).get("id").asString();
+                var bobWorkspace = json.readTree(bob.get("/api/v1/me/workspace").body()).get("id").asString();
+                assertThat(aliceWorkspace).isNotEqualTo(bobWorkspace);
+                assertThat(json.readTree(alice.get("/api/v1/me/workspace?workspaceId=" + bobWorkspace).body())
+                        .get("id").asString()).isEqualTo(aliceWorkspace);
+                assertThat(jdbc.sql("SELECT count(*) FROM workspace").query(Long.class).single()).isEqualTo(2);
+                assertThat(jdbc.sql("SELECT w.owner_user_id FROM workspace w WHERE w.id = :id")
+                        .param("id", UUID.fromString(bobWorkspace)).query(UUID.class).single())
+                        .isEqualTo(UUID.fromString(bobUser.get("id").asString()));
+
+                verifyLibraryIsolation(alice, bob, aliceWorkspace, bobWorkspace, jdbc);
+
+                String oldSession = alice.sessionId();
+                assertThat(alice.post("/api/v1/auth/logout", "", true).statusCode()).isEqualTo(204);
+                assertThat(alice.get("/api/v1/auth/me").statusCode()).isEqualTo(401);
+                assertThat(alice.getWithSession("/api/v1/auth/me", oldSession).statusCode()).isEqualTo(401);
+                assertThat(bob.get("/api/v1/auth/me").statusCode()).isEqualTo(200);
+            }
+        }
+    }
+
+    private void verifyLibraryIsolation(Client alice, Client bob, String aliceWorkspace, String bobWorkspace, JdbcClient jdbc)
+            throws Exception {
+        String own = "/api/v1/workspaces/" + aliceWorkspace;
+        String other = "/api/v1/workspaces/" + bobWorkspace;
+        String folder = createdId(alice.post(own + "/folders", "{\"name\":\"研究\"}", true));
+        String otherFolder = createdId(bob.post(other + "/folders", "{\"name\":\"研究\"}", true));
+        String parentBody = "{\"name\":\"子专题\",\"parentId\":\"%s\"}";
+        createdId(alice.post(own + "/folders", parentBody.formatted(folder), true));
+        assertThat(alice.post(own + "/folders", parentBody.formatted(otherFolder), true).statusCode()).isEqualTo(404);
+        assertThat(alice.post(own + "/folders", "{\"name\":\"研究\"}", true).statusCode()).isEqualTo(409);
+        assertThat(alice.get(other + "/folders").statusCode()).isEqualTo(404);
+        assertThat(json.readTree(alice.get(own + "/folders").body()).size()).isEqualTo(2);
+
+        String tag = createdId(alice.post(own + "/tags", "{\"name\":\"Java\"}", true));
+        String otherTag = createdId(bob.post(other + "/tags", "{\"name\":\"Java\"}", true));
+        assertThat(alice.post(own + "/tags", "{\"name\":\" java \"}", true).statusCode()).isEqualTo(409);
+        assertThat(alice.get(other + "/tags").statusCode()).isEqualTo(404);
+        assertThat(json.readTree(alice.get(own + "/tags").body()).size()).isEqualTo(1);
+
+        String link = "{\"url\":\"https://EXAMPLE.test:443/article?q=1#start\",\"title\":\"原始标题\"}";
+        var first = alice.post(own + "/resources", link, true);
+        assertThat(first.statusCode()).isEqualTo(201);
+        var result = json.readTree(first.body());
+        assertThat(result.get("reused").asBoolean()).isFalse();
+        var resource = result.get("resource");
+        String resourceId = resource.get("id").asString();
+        assertThat(resource.get("organizationStatus").asString()).isEqualTo("pending");
+
+        var duplicate = alice.post(own + "/resources",
+                "{\"url\":\"https://example.test/article?q=1#other\",\"title\":\"新标题\"}", true);
+        assertThat(duplicate.statusCode()).isEqualTo(200);
+        var reused = json.readTree(duplicate.body());
+        assertThat(reused.get("reused").asBoolean()).isTrue();
+        assertThat(reused.get("resource").get("id").asString()).isEqualTo(resourceId);
+        assertThat(reused.get("resource").get("title").asString()).isEqualTo("原始标题");
+
+        var bobSaved = bob.post(other + "/resources", link, true);
+        assertThat(bobSaved.statusCode()).isEqualTo(201);
+        String bobResourceId = json.readTree(bobSaved.body()).get("resource").get("id").asString();
+        assertThat(bobResourceId).isNotEqualTo(resourceId);
+        assertThat(alice.post(own + "/resources", "{\"url\":\"file:///tmp/test\"}", true).statusCode()).isEqualTo(400);
+
+        String classification = own + "/resources/" + resourceId + "/classification";
+        String request = "{\"version\":0,\"folderIds\":[\"%s\"],\"tagIds\":[\"%s\"]}";
+        assertThat(alice.patch(classification, request.formatted(folder, otherTag)).statusCode()).isEqualTo(404);
+        assertThat(alice.patch(classification, request.formatted(otherFolder, tag)).statusCode()).isEqualTo(404);
+        assertThat(alice.patch(own + "/resources/" + bobResourceId + "/classification",
+                request.formatted(folder, tag)).statusCode()).isEqualTo(404);
+        var applied = alice.patch(classification, request.formatted(folder, tag));
+        assertThat(applied.statusCode()).isEqualTo(200);
+        var classified = json.readTree(applied.body());
+        assertThat(classified.get("folderIds").get(0).asString()).isEqualTo(folder);
+        assertThat(classified.get("tagIds").get(0).asString()).isEqualTo(tag);
+        assertThat(classified.get("resource").get("organizationStatus").asString()).isEqualTo("pending");
+        // 正式页面的筛选由数据库执行，同时拒绝其他空间的筛选条件。
+        var filtered = alice.get(own + "/inbox?folderId=" + folder + "&tagId=" + tag);
+        assertThat(filtered.statusCode()).isEqualTo(200);
+        var filteredBody = json.readTree(filtered.body());
+        assertThat(filteredBody.get("items").get(0).get("id").asString()).isEqualTo(resourceId);
+        assertThat(filteredBody.get("inboxCount").asInt()).isEqualTo(1);
+        assertThat(alice.get(own + "/inbox?tagId=" + otherTag).statusCode()).isEqualTo(404);
+        assertThat(alice.get(own + "/resources?folderId=" + otherFolder).statusCode()).isEqualTo(404);
+        assertThat(alice.patch(classification, request.formatted(folder, tag)).statusCode()).isEqualTo(409);
+
+        var cleared = alice.patch(classification, "{\"version\":1,\"tagIds\":[]}");
+        assertThat(cleared.statusCode()).isEqualTo(200);
+        var updated = json.readTree(cleared.body());
+        assertThat(updated.get("folderIds").get(0).asString()).isEqualTo(folder);
+        assertThat(updated.get("tagIds").size()).isZero();
+        verifyOrganization(alice, own, resourceId, folder, otherFolder, bobResourceId);
+        verifyWebContent(alice, own, resourceId, bobResourceId, jdbc);
+        verifyReadingAssistance(alice, bob, own, resourceId, jdbc);
+    }
+
+    /** 核对实际 API 的权限、重复提交、失败重试、版本变化和数据库回读。 */
+    private void verifyReadingAssistance(Client alice, Client bob, String own, String resourceId, JdbcClient jdbc) throws Exception {
+        String resource = own + "/resources/" + resourceId;
+        String endpoint = resource + "/reading-assistance";
+        String version = awaitContent(alice, resource, "ready").path("bodyVersion").asString();
+        assertThat(version).hasSize(64);
+        String request = json.createObjectNode().put("bodyVersion", version).toString();
+        assertThat(bob.get(endpoint).statusCode()).isEqualTo(404);
+        assertThat(bob.post(endpoint, request, true).statusCode()).isEqualTo(404);
+        assertThat(alice.post(endpoint, request, false).statusCode()).isEqualTo(403);
+        assertThat(alice.post(endpoint, request, true).statusCode()).isEqualTo(200);
+        assertThat(awaitReading(alice, endpoint, "failed").path("errorCode").asString()).isEqualTo("model_rate_limit");
+        assertThat(alice.post(endpoint, request, true).statusCode()).isEqualTo(200);
+        var ready = awaitReading(alice, endpoint, "ready");
+        assertThat(ready.path("model").asString()).isEqualTo("fixture-deepseek");
+        assertThat(ready.path("result").path("points").path(0).path("paragraph").asInt()).isEqualTo(2);
+        assertThat(ready.path("result").path("navigation").path(0).path("paragraph").asInt()).isEqualTo(1);
+        assertThat(json.readTree(alice.get(endpoint).body())).isEqualTo(ready);
+        assertThat(json.readTree(alice.post(endpoint, request, true).body())).isEqualTo(ready);
+        assertThat(jdbc.sql("SELECT attempts FROM reading_assistance WHERE resource_id=:id")
+                .param("id", UUID.fromString(resourceId)).query(Integer.class).single()).isEqualTo(2);
+        // 只改隔离测试 schema 的正文，验证旧结果可读且不能授权发送新正文。
+        jdbc.sql("UPDATE web_content SET body=body || E'\\n\\n' || :added, updated_at=now() WHERE resource_id=:id")
+                .param("added", "新版附录").param("id", UUID.fromString(resourceId)).update();
+        var outdated = awaitReading(alice, endpoint, "stale");
+        assertThat(outdated.path("result")).isEqualTo(ready.path("result"));
+        assertThat(alice.post(endpoint, request, true).statusCode()).isEqualTo(409);
+        String newVersion = awaitContent(alice, resource, "ready").path("bodyVersion").asString();
+        assertThat(alice.post(endpoint, json.createObjectNode().put("bodyVersion", newVersion).toString(), true)
+                .statusCode()).isEqualTo(200);
+        assertThat(awaitReading(alice, endpoint, "ready").path("currentBodyVersion").asString()).isEqualTo(newVersion);
+    }
+
+    private tools.jackson.databind.JsonNode awaitReading(Client client, String endpoint, String status) throws Exception {
+        for (int attempt = 0; attempt < 80; attempt++) {
+            var response = client.get(endpoint);
+            assertThat(response.statusCode()).isEqualTo(200);
+            var payload = json.readTree(response.body());
+            if (payload.path("status").asString().equals(status)) return payload;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("未观察到阅读辅助状态：" + status);
+    }
+
+    /** 用可复现的站点响应跑真实异步领取、SQL 回写、重试和授权路径。 */
+    private void verifyWebContent(Client alice, String own, String resourceId, String foreignId, JdbcClient jdbc) throws Exception {
+        String source = own + "/resources/" + resourceId;
+        var content = awaitContent(alice, source, "ready");
+        assertThat(content.get("title").asString()).isEqualTo("测试网页");
+        assertThat(content.get("body").asString()).contains("第一段", "第二段").doesNotContain("导航文字");
+        // 模拟 V6 留下的正文，验证新版不会误报就绪，且重提取保持 ID、版本与分类。
+        var before = json.readTree(alice.get(source).body());
+        jdbc.sql("UPDATE web_content SET content_kind = NULL WHERE resource_id = :id")
+                .param("id", UUID.fromString(resourceId)).update();
+        var legacy = awaitContent(alice, source, "needs_refresh");
+        assertThat(legacy.get("body").isNull()).isTrue();
+        assertThat(alice.post(source + "/content/retry", "", true).statusCode()).isEqualTo(200);
+        assertThat(awaitContent(alice, source, "ready").get("kind").asString()).isEqualTo("article");
+        assertThat(json.readTree(alice.get(source).body())).isEqualTo(before);
+        assertThat(alice.get(own + "/resources/" + foreignId + "/content").statusCode()).isEqualTo(404);
+        assertThat(alice.post(own + "/resources/" + foreignId + "/content/retry", "", true).statusCode()).isEqualTo(404);
+        var saved = alice.post(own + "/resources", "{\"url\":\"https://example.test/temporary\"}", true);
+        assertThat(saved.statusCode()).isEqualTo(201);
+        String retry = own + "/resources/" + json.readTree(saved.body()).get("resource").get("id").asString();
+        var failed = awaitContent(alice, retry, "failed");
+        assertThat(failed.get("retryable").asBoolean()).isTrue();
+        assertThat(alice.post(retry + "/content/retry", "", true).statusCode()).isEqualTo(200);
+        assertThat(awaitContent(alice, retry, "ready").get("body").asString()).contains("第一段");
+        assertThat(json.readTree(alice.get(retry).body()).get("resource")
+                .get("organizationStatus").asString()).isEqualTo("pending");
+    }
+
+    private tools.jackson.databind.JsonNode awaitContent(Client client, String resource, String status) throws Exception {
+        for (int attempt = 0; attempt < 80; attempt++) {
+            var response = client.get(resource + "/content");
+            assertThat(response.statusCode()).isEqualTo(200);
+            var payload = json.readTree(response.body());
+            if (payload.get("status").asString().equals(status)) return payload;
+            Thread.sleep(100);
+        }
+        throw new AssertionError("未观察到正文状态：" + status);
+    }
+
+    @TestConfiguration(proxyBeanMethods = false)
+    static class FixturePages {
+        @Bean
+        @Primary
+        ChatModel fixtureModel() {
+            // 首次模拟限流，重试返回可由网页真实段落校验的结构化结果。
+            var calls = new AtomicInteger();
+            return new ChatModel() {
+                @Override
+                public boolean configured() {
+                    return true;
+                }
+
+                @Override
+                public Reply generateJson(String instructions, String content) throws Failure {
+                    if (calls.getAndIncrement() == 0) throw new Failure("model_rate_limit");
+                    return new Reply("""
+                            {"summary":"网页讲解正文提取及持久化。","points":[{"text":"解析文字显示在详情中","paragraph":2}],
+                             "navigation":[{"text":"从第一段开始","paragraph":1}]}
+                            """, "fixture-deepseek");
+                }
+            };
+        }
+
+        @Bean
+        @Primary
+        WebPageFetcher testFetcher() {
+            var temporaryFailure = new AtomicBoolean(true);
+            return uri -> {
+                if (uri.getPath().equals("/temporary") && temporaryFailure.getAndSet(false)) {
+                    throw new WebPageFetcher.RejectedPage("http_error", true);
+                }
+                String html = "<title>测试网页</title><nav>导航文字</nav><article><p>第一段：用于验证网页正文和持久化功能。"
+                        + "</p><p>第二段：解析后的文本将在资料详情中显示。</p></article>";
+                return new WebPageFetcher.Page(uri, html.getBytes(StandardCharsets.UTF_8), "UTF-8");
+            };
+        }
+    }
+
+    /** 核对服务端的可见性、幂等状态切换和坏批次不生效。 */
+    private void verifyOrganization(Client alice, String own, String resourceId, String folder,
+                                    String foreignFolder, String foreignResource) throws Exception {
+        var inbox = json.readTree(alice.get(own + "/inbox").body());
+        assertThat(inbox.get("inboxCount").asInt()).isEqualTo(1);
+        assertThat(inbox.get("items").get(0).get("id").asString()).isEqualTo(resourceId);
+
+        String resource = own + "/resources/" + resourceId;
+        String complete = resource + "/complete-organization";
+        var organized = alice.post(complete, "", true);
+        assertThat(organized.statusCode()).isEqualTo(200);
+        var organizedBody = json.readTree(organized.body());
+        assertThat(organizedBody.get("changedCount").asInt()).isEqualTo(1);
+        assertThat(organizedBody.get("inboxCount").asInt()).isZero();
+        assertThat(organizedBody.get("item").get("folderIds").get(0).asString()).isEqualTo(folder);
+        assertThat(json.readTree(alice.get(own + "/inbox").body()).get("items").size()).isZero();
+        assertThat(json.readTree(alice.get(own + "/resources").body()).get("items").get(0).get("id").asString())
+                .isEqualTo(resourceId);
+        assertThat(json.readTree(alice.post(complete, "", true).body()).get("changedCount").asInt()).isZero();
+
+        var reopened = alice.post(resource + "/return-to-inbox", "", true);
+        assertThat(reopened.statusCode()).isEqualTo(200);
+        var reopenedBody = json.readTree(reopened.body());
+        assertThat(reopenedBody.get("inboxCount").asInt()).isEqualTo(1);
+        assertThat(reopenedBody.get("item").get("resource").get("id").asString()).isEqualTo(resourceId);
+        assertThat(reopenedBody.get("item").get("folderIds").get(0).asString()).isEqualTo(folder);
+        assertThat(alice.get(own + "/inbox?cursor=" + foreignResource).statusCode()).isEqualTo(404);
+
+        var extra = alice.post(own + "/resources", "{\"url\":\"https://example.test/extra\"}", true);
+        assertThat(extra.statusCode()).isEqualTo(201);
+        String extraId = json.readTree(extra.body()).get("resource").get("id").asString();
+        var firstPage = json.readTree(alice.get(own + "/inbox?limit=1").body());
+        assertThat(firstPage.get("inboxCount").asInt()).isEqualTo(2);
+        String cursor = firstPage.get("nextCursor").asString();
+        var secondPage = json.readTree(alice.get(own + "/inbox?limit=1&cursor=" + cursor).body());
+        assertThat(firstPage.get("items").get(0).get("id").asString())
+                .isNotEqualTo(secondPage.get("items").get(0).get("id").asString());
+
+        String batch = own + "/resources/batch-complete-organization";
+        String twoIds = "{\"resourceIds\":[\"%s\",\"%s\"]}";
+        assertThat(alice.post(batch, twoIds.formatted(resourceId, foreignResource), true).statusCode()).isEqualTo(404);
+        assertThat(alice.post(batch, twoIds.formatted(resourceId, UUID.randomUUID()), true).statusCode()).isEqualTo(404);
+        String move = "{\"resourceIds\":[\"%s\"],\"destinationFolderId\":\"%s\"}";
+        assertThat(alice.post(batch, move.formatted(extraId, foreignFolder), true).statusCode()).isEqualTo(404);
+        assertThat(json.readTree(alice.get(own + "/inbox").body()).get("inboxCount").asInt()).isEqualTo(2);
+        var applied = alice.post(batch, move.formatted(extraId, folder), true);
+        assertThat(applied.statusCode()).isEqualTo(200);
+        var result = json.readTree(applied.body());
+        assertThat(result.get("selectedCount").asInt()).isEqualTo(1);
+        assertThat(result.get("changedCount").asInt()).isEqualTo(1);
+        var remaining = json.readTree(alice.get(own + "/inbox").body());
+        assertThat(remaining.get("inboxCount").asInt()).isEqualTo(1);
+        assertThat(remaining.get("items").get(0).get("id").asString()).isEqualTo(resourceId);
+        var detail = json.readTree(alice.get(own + "/resources/" + extraId).body());
+        assertThat(detail.get("folderIds").get(0).asString()).isEqualTo(folder);
+        assertThat(json.readTree(alice.post(batch, move.formatted(extraId, folder), true).body())
+                .get("changedCount").asInt()).isZero();
+    }
+
+    private String createdId(HttpResponse<String> response) {
+        assertThat(response.statusCode()).isEqualTo(201);
+        return json.readTree(response.body()).get("id").asString();
+    }
+
+    private String mailToken(String email) throws Exception {
+        return mailToken(email, "");
+    }
+
+    private String mailToken(String email, String exclude) throws Exception {
+        String mailpit = "http://127.0.0.1:" + System.getProperty("mailpit.web.port", "8025");
+        try (var client = new Client(mailpit)) {
+            for (int attempt = 0; attempt < 20; attempt++) {
+                var search = client.get("/api/v1/search?query=to%3A" + email);
+                assertThat(search.statusCode()).isEqualTo(200);
+                for (var message : json.readTree(search.body()).get("messages")) {
+                    var detail = client.get("/api/v1/message/" + message.get("ID").asString());
+                    assertThat(detail.statusCode()).isEqualTo(200);
+                    String token = match(LINK_TOKEN, json.readTree(detail.body()).get("Text").asString());
+                    if (!token.equals(exclude)) return token;
+                }
+                Thread.sleep(200);
+            }
+        }
+        throw new AssertionError("Mailpit did not receive the expected verification message");
+    }
+
+    private static String match(Pattern pattern, String input) {
+        var matcher = pattern.matcher(input);
+        assertThat(matcher.find()).isTrue();
+        return matcher.group(1);
+    }
+
+    private static String credentials(String email) {
+        return "{\"email\":\"" + email + "\",\"password\":\"" + PASSWORD + "\"}";
+    }
+
+    private static String verification(String token) {
+        return "{\"token\":\"" + token + "\"}";
+    }
+
+    private final class Client implements AutoCloseable {
+        private final String origin;
+        private final CookieManager cookies = new CookieManager();
+        private final HttpClient client = HttpClient.newBuilder().cookieHandler(cookies).build();
+
+        Client(String origin) {
+            this.origin = origin;
+        }
+
+        String sessionId() {
+            return cookies.getCookieStore().getCookies().stream()
+                    .filter(cookie -> cookie.getName().equals("SESSION")).findFirst().orElseThrow().getValue();
+        }
+
+        HttpResponse<String> get(String path) throws Exception {
+            return send(request(path));
+        }
+
+        HttpResponse<String> getWithSession(String path, String session) throws Exception {
+            try (var replay = HttpClient.newHttpClient()) {
+                return replay.send(request(path).header("Cookie", "SESSION=" + session).build(), HttpResponse.BodyHandlers.ofString());
+            }
+        }
+
+        HttpResponse<String> post(String path, String body, boolean csrf) throws Exception {
+            return write(path, body, csrf, "POST");
+        }
+
+        HttpResponse<String> patch(String path, String body) throws Exception {
+            return write(path, body, true, "PATCH");
+        }
+
+        private HttpResponse<String> write(String path, String body, boolean csrf, String method) throws Exception {
+            var request = request(path).header("Content-Type", "application/json")
+                    .method(method, HttpRequest.BodyPublishers.ofString(body));
+            if (csrf) {
+                var response = get("/api/v1/auth/csrf");
+                assertThat(response.statusCode()).isEqualTo(200);
+                var token = json.readTree(response.body());
+                request.header(token.get("headerName").asString(), token.get("token").asString());
+            }
+            return send(request);
+        }
+
+        HttpResponse<String> form(String path, String body) throws Exception {
+            return send(request(path).header("Content-Type", "application/x-www-form-urlencoded")
+                    .POST(HttpRequest.BodyPublishers.ofString(body)));
+        }
+
+        private HttpRequest.Builder request(String path) {
+            return HttpRequest.newBuilder(URI.create(origin + path)).timeout(Duration.ofSeconds(10));
+        }
+
+        private HttpResponse<String> send(HttpRequest.Builder request) throws Exception {
+            return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        }
+
+        @Override
+        public void close() {
+            client.close();
+        }
+    }
+}

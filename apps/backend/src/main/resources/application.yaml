@@ -1,0 +1,55 @@
+spring:
+  application:
+    name: knowvia-core
+  task:
+    scheduling:
+      # 提取网页和调用模型可能同时阻塞，分别留出调度线程。
+      pool:
+        size: 2
+  session:
+    timeout: 2h
+    jdbc:
+      initialize-schema: never
+  mail:
+    host: ${SMTP_HOST}
+    port: ${SMTP_PORT:587}
+    properties:
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+
+server:
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        secure: true
+        same-site: lax
+
+knowvia:
+  model:
+    # 地址和模型留空时禁用生成。本地服务可使用空密钥。
+    base-url: ${KNOWVIA_MODEL_BASE_URL:}
+    name: ${KNOWVIA_MODEL_NAME:}
+    api-key: ${KNOWVIA_MODEL_API_KEY:}
+    timeout: ${KNOWVIA_MODEL_TIMEOUT:45s}
+    max-output-tokens: ${KNOWVIA_MODEL_MAX_OUTPUT_TOKENS:2400}
+    json-mode: ${KNOWVIA_MODEL_JSON_MODE:true}
+  auth:
+    public-origin: ${APP_PUBLIC_ORIGIN}
+    from: ${AUTH_MAIL_FROM}
+
+management:
+  health:
+    mail:
+      enabled: false
+  endpoints:
+    web:
+      base-path: /api/v1
+      discovery:
+        enabled: false
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

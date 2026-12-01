@@ -1,0 +1,24 @@
+server:
+  address: 127.0.0.1
+  servlet:
+    session:
+      cookie:
+        secure: false
+
+knowvia:
+  auth:
+    public-origin: ${APP_PUBLIC_ORIGIN:http://127.0.0.1:8080}
+    from: ${AUTH_MAIL_FROM:knowvia@example.test}
+
+spring:
+  config:
+    import: "file:../../infra/.env[.properties]"
+  datasource:
+    url: jdbc:postgresql://127.0.0.1:${POSTGRES_PORT}/${POSTGRES_DB}
+    username: ${POSTGRES_USER}
+    password: ${POSTGRES_PASSWORD}
+  mail:
+    host: ${SMTP_HOST:127.0.0.1}
+    port: ${SMTP_PORT:1025}
+    properties:
+      mail.smtp.localhost: localhost

@@ -1,0 +1,153 @@
+# Knowvia 核心后端
+
+B 后端使用 Java 21 和 PostgreSQL 18.7，启动时自动应用 Flyway 迁移。本地后端监听 `127.0.0.1:8080`。B2 提供邮箱注册、验证、重发、登录、退出与个人工作空间查询。
+
+## 在 Windows 上启动
+
+启动使用 Linux 引擎的 Docker Desktop。在仓库根目录打开 PowerShell，首次初始化本地配置后启动数据库。
+
+```powershell
+if (-not (Test-Path infra/.env)) {
+    $password = [guid]::NewGuid().ToString('N')
+    $example = Get-Content infra/.env.example -Raw
+    [IO.File]::WriteAllText((Join-Path (Get-Location) 'infra/.env'), $example.Replace('POSTGRES_PASSWORD=', "POSTGRES_PASSWORD=$password"))
+}
+docker compose --env-file infra/.env -f infra/compose.yaml up -d --wait
+```
+
+数据库绑定到本机回环地址，默认端口为 15432。端口已被占用时，在启动前修改 `infra/.env` 中的 `POSTGRES_PORT`。命名卷在正常重启时保留数据。PostgreSQL 创建卷时读取初始凭据，请保留本地配置，使后续启动继续使用相同凭据。
+
+从仓库根目录打开第二个 PowerShell 终端。
+
+```powershell
+Set-Location apps/backend
+.\mvnw.cmd -Ppostgres-it verify
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=local"
+```
+
+`postgres-it` 使用独立测试 schema 验证迁移、HTTP 健康和双用户认证，并向本地 Mailpit 发出实际验证邮件。它保留测试 schema 和测试邮件供检查。直接运行 `verify` 可在无 PostgreSQL 的环境构建产物。
+
+访问 `http://127.0.0.1:8080/api/v1/health`，预期返回 `{"status":"UP"}`。Vite 运行时，可从其开发地址访问同一路径，验证开发代理。
+
+本地 Java 若改用其他端口，在启动 Vite 的 PowerShell 中设置 `$env:KNOWVIA_DEV_API_TARGET = 'http://127.0.0.1:8081'`，或在 `apps/web/.env.local` 中设置同名变量。此值仅用于开发代理。浏览器端使用相对 `/api/` 路径，部署时由入口负责同源转发。邮件里的公开链接独立使用 `APP_PUBLIC_ORIGIN`，部署环境需显式配置。
+
+## B2 本地邮件与账户验收
+
+### 在浏览器调试
+
+先按上面步骤启动 Compose 和 Java。再在 `apps/web` 目录运行 `npm.cmd run dev -- --host 127.0.0.1`，打开终端显示的 Vite 地址并加上 `/#/auth-debug`。也可以从原型登录页点「调试真实账户」。
+
+1. 点「注册」，输入一个新的测试邮箱（例如 `debug-alice@example.test`）及至少 12 字符的密码。
+2. 在本地 Mailpit 找到发给该地址的邮件，打开链接并点「确认验证邮箱」。
+3. 回到调试页输入同一邮箱和密码登录。页面会显示真实账户与私人工作空间 ID。刷新后会话应恢复，退出后刷新应回到登录表单。
+4. 用 InPrivate 窗口注册第二个地址，分别登录后可对比两个不同的工作空间 ID。
+
+调试入口只在 Vite 开发模式可用。调试页和邮件确认页建议都用 `127.0.0.1` 访问。开发代理异常时先检查 `http://127.0.0.1:8080/api/v1/health`，再检查 Vite 地址下的 `/api/v1/health`。
+
+### 使用 PowerShell 验收
+
+Compose 启动的测试邮箱默认在 `http://127.0.0.1:8025`，SMTP 端口为 `1025`。本地环境使用 `APP_PUBLIC_ORIGIN=http://127.0.0.1:8080` 生成邮件链接。端口冲突时可设置 `SMTP_PORT` 和 `MAILPIT_WEB_PORT`。如测试箱 Web 端口有改动，运行集成测试时用 `"-Dmailpit.web.port=端口"` 指定。正式 SMTP 可通过 `SMTP_HOST`、`SMTP_PORT`、`AUTH_MAIL_FROM`、`APP_PUBLIC_ORIGIN` 和 Spring Mail 认证及 TLS 配置接入。正式邮件投递另行验收。
+
+在一个 PowerShell 终端运行下列命令，用测试地址注册。重复验收时换一个未使用的测试地址。
+
+```powershell
+$origin = 'http://127.0.0.1:8080'
+$credentials = @{ email = 'knowvia-check@example.test'; password = 'local-test-password' } | ConvertTo-Json
+$csrf = Invoke-RestMethod "$origin/api/v1/auth/csrf" -SessionVariable knowvia
+$headers = @{}
+$headers[$csrf.headerName] = $csrf.token
+Invoke-WebRequest "$origin/api/v1/auth/register" -Method Post -WebSession $knowvia -Headers $headers -ContentType 'application/json' -Body $credentials
+```
+
+1. 检查注册返回 `202`，在 Mailpit 打开最新邮件。访问链接后点击「确认验证邮箱」。注册或重发的 `202` 表示请求已受理，发送失败会记录不含地址或令牌的日志，稍后可申请重发。
+2. 用同一组测试凭据登录，检查当前用户、工作空间和退出结果。
+
+```powershell
+Invoke-WebRequest "$origin/api/v1/auth/login" -Method Post -WebSession $knowvia -Headers $headers -ContentType 'application/json' -Body $credentials
+Invoke-RestMethod "$origin/api/v1/auth/me" -WebSession $knowvia
+Invoke-RestMethod "$origin/api/v1/me/workspace" -WebSession $knowvia
+$csrf = Invoke-RestMethod "$origin/api/v1/auth/csrf" -WebSession $knowvia
+$headers[$csrf.headerName] = $csrf.token
+Invoke-WebRequest "$origin/api/v1/auth/logout" -Method Post -WebSession $knowvia -Headers $headers
+```
+
+3. 再请求当前用户，预期收到 `401`。用不同邮箱和另一 PowerShell 会话重复步骤，两人应获得不同的工作空间 ID。
+
+验证链接默认有效 30 分钟。重发端点为 `POST /api/v1/auth/verification/resend`，提交 `{"email":"knowvia-check@example.test"}`，同一账户的验证邮件至少间隔一分钟。每次登录会更新会话 ID 与 CSRF 令牌，登录后发送写请求前重新获取令牌。邮箱验证页由后端提供，正式登录页已接入真实接口，演示登录仍可从独立演示入口访问。
+
+Mailpit 使用 MIT 许可证，本地通过标准 SMTP 接入，可替换为其他测试邮件捕获器。它只绑定回环地址，用于本地查看含验证链接的测试邮件。镜像固定为 `axllent/mailpit:v1.34.0`，该版本包含 SMTP 安全修复。[Mailpit 版本与修复记录](https://github.com/axllent/mailpit/releases/tag/v1.34.0) · [许可证](https://github.com/axllent/mailpit/blob/v1.34.0/LICENSE)
+
+
+## B3 专题、标签与网页收藏
+
+从真实账户页登录后点「调试资料库与收件箱」，或直接在 Vite 地址打开 `/#/library-debug`。页面自动读取当前工作空间，并为写请求附上会话与 CSRF 信息。创建专题、创建标签、收藏和归类可通过表单完成。连续点两次「收藏示例」，新账号依次看到 `201` 与 `200`。下方显示实际请求路径、HTTP 状态码和响应内容。
+
+重启到包含 V3 的 Java 后端后，Flyway 会在现有开发库创建资料库表。继续使用 B2 的登录会话，先调用 `GET /api/v1/me/workspace` 取得自己的空间 ID。下表路径中的 `{workspaceId}` 均使用该值。
+
+| 请求 | 请求体与结果 |
+|---|---|
+| `GET /api/v1/workspaces/{workspaceId}/folders` | 返回当前空间的专题列表。 |
+| `POST /api/v1/workspaces/{workspaceId}/folders` | `{"name":"研究","parentId":null}` 创建根专题，或提供同空间的父专题 ID。成功返回 `201` 和专题。 |
+| `GET /api/v1/workspaces/{workspaceId}/tags` | 返回当前空间的标签列表。 |
+| `POST /api/v1/workspaces/{workspaceId}/tags` | `{"name":"Java"}`。成功返回 `201` 和标签。 |
+| `POST /api/v1/workspaces/{workspaceId}/resources` | `{"url":"https://example.test/article","title":"可选标题"}`。首次返回 `201` 和 `{resource,reused:false}`，重复收藏返回 `200` 和 `{resource,reused:true}`，保留原资料和标题。 |
+| `PATCH /api/v1/workspaces/{workspaceId}/resources/{resourceId}/classification` | 提交 `version`，以及可选的 `folderIds` 或 `tagIds`。提供的数组替换对应关联，空数组清空关系，省略的一类保持。返回 `{resource,folderIds,tagIds}`，包含新版本。 |
+
+写请求沿用 B2 的会话 Cookie 与 CSRF 请求头。请求无效返回 `400`，无权访问的空间或关联返回 `404`，同级专题重名、标签重名和资料版本过时返回 `409`。
+
+收藏阶段仅保存 HTTP(S) URL 和标题。去重按空间内的规范 URL 进行，忽略协议和主机大小写、默认端口及片段，保留路径与查询参数。缺省标题使用规范 URL。新资料为 `pending`，修改分类不会改变整理状态。
+
+运行 `.\mvnw.cmd -Ppostgres-it verify` 可复验两个已登录用户各自收藏同一链接、重复保存保留原标题、拒绝外空间专题和标签，以及版本冲突。B3 可通过浏览器调试页或直接调用接口验收。V4 将业务表及字段的中文注释写入 PostgreSQL，数据库工具刷新对象元数据后即可查看。正式资料库页面可按 B5 小节操作。
+
+## B4 收件箱与整理
+
+在同一调试页先收藏网页，再打开「收件箱与全部资料」。保留当前分类后点「确认整理」，或先选择目标专题，再点「移入专题并完成整理」。切到「全部资料」可对原条目执行「放回收件箱」。批量按钮显示本页选择数量，执行结果显示实际更新数量。
+
+以下接口均位于 `/api/v1/workspaces/{workspaceId}`。写请求仍需会话和 CSRF 请求头。
+
+| 请求 | 用法 |
+|---|---|
+| `GET /inbox`、`GET /resources` | 返回 `{items,nextCursor,inboxCount}`，支持 `limit`（1–100，默认 30）和服务端返回的 `cursor`。 |
+| `GET /resources/{resourceId}` | 返回资料状态、版本、专题和标签 ID。 |
+| `POST /resources/{resourceId}/complete-organization` | 保留分类并完成，可选 `destinationFolderId` 在同一事务替换专题。 |
+| `POST /resources/batch-complete-organization` | 提交最多 100 个 `resourceIds`，可选 `destinationFolderId`。不存在或跨空间的对象使整批返回 404。返回 `selectedCount`、`changedCount` 和 `inboxCount`。重复 ID 按一项计算。 |
+| `POST /resources/{resourceId}/return-to-inbox` | 原资料恢复待整理，保持分类和 ID。 |
+
+单项整理和回箱返回 `{item,changedCount,inboxCount}`。资料已在目标状态时，重试返回实际变更 0。V5 增加列表及收件箱查询索引。
+
+## B5 正式前端验收
+
+启动 Compose、Java 和 Vite 后，从 Vite 首页进入正式登录。创建专题和标签，再收藏三条链接。其中一条可在专题内收藏，弹窗默认选择当前专题。打开收件箱，点资料标题可以编辑专题和标签，保存后资料仍待整理。试用标签筛选，再明确确认整理。切到全部资料放回其中一条并刷新，核对状态和侧栏计数。列表接口支持同空间的 `folderId` 和 `tagId`，收件箱总数仍按整个空间计算。
+
+退出后用不同账户登录，检查专题、标签和资料互相隔离。通过「打开演示空间」可以继续访问本机原型数据，包括原型笔记和 Agent 页面。正式页面的连接范围包括账户、收藏、专题、标签、收件箱和全部资料。
+
+## 网页正文提取与阅读
+
+新收藏的网页进入提取队列，旧收藏可在资料详情点「提取正文」。点资料标题查看状态、纯文本正文和原网页入口。连接故障、HTTP 408、429 或 5xx 可以手动重试，一个任务最多领取三次。后台租约到期可接续任务，正文提取不改变专题、标签及收件箱状态。
+
+提取器面向无需登录的公开 HTML 页面。需要运行脚本、其他文件格式和访问受限的页面可从原网页入口查看。下载器仅访问 HTTP(S) 默认端口，逐跳校验 DNS 地址，阻止内网、回环及专用地址。最多跟随三次跳转，单次下载限 1 MiB，每跳请求最多 8 秒，界面正文限 100,000 个 UTF-16 代码单元。可设置 `KNOWVIA_WEB_CONTENT_WORKER_ENABLED=false` 停止该实例的后台领取。
+
+- `GET /api/v1/workspaces/{workspaceId}/resources/{resourceId}/content` 读取正文状态。
+- `POST /api/v1/workspaces/{workspaceId}/resources/{resourceId}/content/retry` 触发旧资料的首次提取或重新排队可重试任务。
+
+V6 保存任务状态、领取租约和正文。jsoup 1.24.1（MIT）封装在 HTML 适配器中，Apache HttpClient 5.6.5（Apache 2.0）封装在下载适配器中。提取优先使用网页的结构化正文区域，实际效果取决于站点标记。公共网络访问仍受运行环境的出站配置限制。[jsoup 发布说明](https://jsoup.org/news/release-1.24.1) · [Apache HttpComponents 项目状态](https://hc.apache.org/status.html)
+
+V7 增加来源类型、可选作者和发布日期。旧规则产出的就绪正文显示「待重新提取」，可在原收藏详情点「重新提取正文」。验收时确认正文首段和后续章节可在「阅读全文」中看到，原资料 ID 与分类保持。商品和普通网页可只展示网页信息与原文入口。缺少作者和发布日期时省略这些字段。
+
+## DeepSeek 阅读辅助
+
+在启动后端的 PowerShell 7 窗口设置下列环境变量，再按本页前面的方式启动 Java。官方 API 的密钥在当前终端交互输入。
+
+```powershell
+$env:KNOWVIA_MODEL_BASE_URL = 'https://api.deepseek.com'
+$env:KNOWVIA_MODEL_NAME = 'deepseek-flash'
+$env:KNOWVIA_MODEL_API_KEY = Read-Host 'DeepSeek API Key' -MaskInput
+```
+
+使用提供 OpenAI 兼容接口的本地模型服务时，将地址改为服务的 API 基址，例如 `http://127.0.0.1:11434/v1`，模型名填服务实际公布的名称。无鉴权的本地服务可通过 `Remove-Item Env:KNOWVIA_MODEL_API_KEY -ErrorAction SilentlyContinue` 从当前终端移除继承的密钥。适配器会给基址追加 `/chat/completions`。
+
+可按服务能力设置 `KNOWVIA_MODEL_JSON_MODE=false`，由提示词请求 JSON，再由服务端校验。超时默认 `45s`，可配置 `KNOWVIA_MODEL_TIMEOUT`，有效范围为大于零且至多 `90s`。通过 `KNOWVIA_MODEL_MAX_OUTPUT_TOKENS` 配置生成上限，默认 `2400`。地址和模型名未配置时仍可正常阅读正文。密钥只留在后端环境变量中。[DeepSeek 官方接入文档](https://api-docs.deepseek.com/quick_start/agent_integrations/)
+
+打开已提取的文章，在资料详情点「生成阅读辅助」，等待梗概和重点。点击重点旁的段落入口，核对阅读视图中的定位。刷新后重新打开资料可复用结果。同一版正文最多领取三次，首次失败后可手动重试。正文较长时标明结果只覆盖开头的部分文本，最多提交 24,000 个 Unicode 字符的正文。
+
+V8 增加 `web_content.headings` 和 `reading_assistance`。新提取的文章可使用原文目录。旧收藏仍可参与生成并按需使用 AI 阅读导航。接口 `GET /api/v1/workspaces/{workspaceId}/resources/{resourceId}/reading-assistance` 读取状态，同路径 `POST` 提交正文接口返回的 `{"bodyVersion":"..."}`，需要已认证会话及 CSRF 头。正文变化时返回 `409`，应重新读取正文再提交。

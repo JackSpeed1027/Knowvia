@@ -1,0 +1,6 @@
+# 本地凭据、历史备份与调试产物留在本机。
+.env
+.env.*
+!.env.example
+/backups/
+/output/

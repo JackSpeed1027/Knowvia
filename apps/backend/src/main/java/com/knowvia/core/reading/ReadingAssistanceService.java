@@ -1,0 +1,59 @@
+package com.knowvia.core.reading;
+
+import java.util.List;
+import java.util.UUID;
+
+import com.knowvia.core.model.ChatModel;
+import com.knowvia.core.webcontent.WebContentService;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
+
+/** 编排按资料生成、复用和重新生成。调用方必须先验证资料归属。 */
+@Service
+public class ReadingAssistanceService {
+    private final ReadingAssistanceRepository jobs;
+    private final WebContentService content;
+    private final ChatModel model;
+
+    ReadingAssistanceService(ReadingAssistanceRepository jobs, WebContentService content, ChatModel model) {
+        this.jobs = jobs;
+        this.content = content;
+        this.model = model;
+    }
+
+    public View read(UUID workspace, UUID resource) {
+        return view(workspace, resource, content.read(workspace, resource).bodyVersion());
+    }
+
+    public View request(UUID workspace, UUID resource, String expectedVersion) {
+        var source = content.read(workspace, resource);
+        String version = source.bodyVersion();
+        // 用户只明确授权发送已打开的正文版本。版本变化时要求重新查看再提交。
+        if (version == null || !version.equals(expectedVersion)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "正文已变化或暂无可用正文");
+        }
+        if (model.configured()) {
+            jobs.enqueue(workspace, resource, version, source.updatedAt());
+        }
+        return read(workspace, resource);
+    }
+
+    private View view(UUID workspace, UUID resource, String version) {
+        boolean configured = model.configured();
+        var saved = jobs.find(workspace, resource).orElse(null);
+        if (saved == null) {
+            return new View("not_started", configured, configured && version != null, null, null, null, version);
+        }
+        boolean stale = !saved.version().equals(version);
+        boolean retryable = "failed".equals(saved.status()) && saved.attempts() < 3;
+        return new View(stale ? "stale" : saved.status(), configured,
+                configured && version != null && (stale || retryable),
+                saved.result(), saved.model(), stale ? null : saved.error(), version);
+    }
+
+    public record Item(String text, int paragraph) {}
+    public record Result(String summary, List<Item> points, List<Item> navigation, boolean partial) {}
+    public record View(String status, boolean configured, boolean canGenerate, Result result, String model,
+                       String errorCode, String currentBodyVersion) {}
+}
