@@ -16,6 +16,7 @@ import tools.jackson.databind.ObjectMapper;
 /** 所有正文读写限定空间。后台领取和回写由租约与领取标识保护。 */
 @Repository
 class WebContentRepository {
+    private static final int RETRY_COOLDOWN_SECONDS = 5;
     private final JdbcClient jdbc;
     private final ObjectMapper json;
 
@@ -33,16 +34,20 @@ class WebContentRepository {
 
     Optional<WebContentService.Content> read(UUID workspace, UUID resource) {
         return jdbc.sql("""
-                SELECT CASE WHEN status='ready' AND content_kind IS NULL THEN 'needs_refresh' ELSE status END AS status,
+                SELECT CASE WHEN status='ready' AND content_kind IS NULL THEN 'needs_refresh'
+                            WHEN status='ready' AND error_code IS NOT NULL AND body IS NULL THEN 'metadata_ready'
+                            ELSE status END AS status,
                     title, CASE WHEN status='ready' AND content_kind='article' THEN body END AS body,
-                    source_url, error_code, retryable, updated_at, content_kind, author, published_on, headings
+                    source_url, error_code, (status='failed' OR (status='ready' AND error_code IS NOT NULL AND body IS NULL)) AS retryable,
+                    updated_at, content_kind, author, published_on, headings, source_description, retry_at
                 FROM web_content WHERE workspace_id = :space AND resource_id = :id
                 """).param("space", workspace).param("id", resource)
                 .query((row, i) -> new WebContentService.Content(row.getString("status"), row.getString("title"),
                         row.getString("body"), row.getString("source_url"), row.getString("error_code"),
                         row.getBoolean("retryable"), row.getObject("updated_at", OffsetDateTime.class),
                         row.getString("content_kind"), row.getString("author"), row.getObject("published_on", LocalDate.class),
-                        json.readValue(row.getString("headings"), new TypeReference<List<WebContentService.Heading>>() {}))).optional();
+                        json.readValue(row.getString("headings"), new TypeReference<List<WebContentService.Heading>>() {}),
+                        row.getString("source_description"), row.getObject("retry_at", OffsetDateTime.class))).optional();
     }
 
     Map<UUID,String> statuses(UUID workspace, List<UUID> ids) {
@@ -50,7 +55,7 @@ class WebContentRepository {
         return jdbc.sql("""
                 SELECT resource_id, CASE
                     WHEN status='ready' AND content_kind IS NULL THEN 'needs_refresh'
-                    WHEN status='ready' AND content_kind<>'article' THEN 'metadata_ready'
+                    WHEN status='ready' AND body IS NULL THEN 'metadata_ready'
                     ELSE status END AS status
                 FROM web_content WHERE workspace_id = :space AND resource_id IN (:ids)
                 """).param("space", workspace).param("ids", ids)
@@ -69,21 +74,23 @@ class WebContentRepository {
     }
 
     void retry(UUID workspace, UUID resource) {
-        // 旧版正文尚未按新版规则确认，允许用户显式重新提取。排队中的重复请求不变更次数。
+        // 用户每次显式开启一轮。冷却及排队中的请求幂等，不会增加队列或刷新冷却时间。
         jdbc.sql("""
                 UPDATE web_content SET status='queued', error_code=NULL, retryable=false, updated_at=now(),
-                    attempts=CASE WHEN status='ready' THEN 0 ELSE attempts END
+                    attempts=0, retry_at=NULL
                 WHERE workspace_id=:space AND resource_id=:id
-                  AND ((status='failed' AND retryable AND attempts<3) OR (status='ready' AND content_kind IS NULL))
+                  AND (retry_at IS NULL OR retry_at<=now())
+                  AND (status='failed' OR (status='ready' AND (content_kind IS NULL OR (body IS NULL AND error_code IS NOT NULL))))
                 """).param("space", workspace).param("id", resource).update();
     }
 
     void expireExhaustedClaims() {
         jdbc.sql("""
                 UPDATE web_content SET status='failed', claim_id=NULL, lease_until=NULL,
-                    error_code='network', retryable=false, updated_at=now()
+                    error_code='worker_interrupted', retryable=true, updated_at=now(),
+                    retry_at=now()+:cooldown*interval '1 second'
                 WHERE status='fetching' AND attempts>=3 AND lease_until<=now()
-                """).update();
+                """).param("cooldown", RETRY_COOLDOWN_SECONDS).update();
     }
 
     Optional<Job> claim() {
@@ -107,20 +114,25 @@ class WebContentRepository {
     void ready(Job job, HtmlArticleParser.Article article, String source) {
         write(job, """
                 UPDATE web_content SET status='ready', claim_id=NULL, lease_until=NULL,
-                    title=:title, body=:body, source_url=:source, error_code=NULL, retryable=false, updated_at=now(),
+                    title=COALESCE(:title,title), body=:body, source_url=:source, error_code=:issue,
+                    retryable=CAST(:issue AS text) IS NOT NULL, updated_at=now(),
+                    source_description=COALESCE(:description,source_description),
+                    retry_at=CASE WHEN CAST(:issue AS text) IS NOT NULL THEN now()+:cooldown*interval '1 second' END,
                     content_kind=:kind, author=:author, published_on=:published, headings=CAST(:headings AS jsonb)
-                """).param("title", article.title()).param("body", article.body(), java.sql.Types.VARCHAR)
+                """).param("title", article.title(), java.sql.Types.VARCHAR).param("body", article.body(), java.sql.Types.VARCHAR)
                 .param("source", source).param("kind", article.kind())
+                .param("description", article.description(), java.sql.Types.VARCHAR)
+                .param("issue", article.partialReason(), java.sql.Types.VARCHAR).param("cooldown", RETRY_COOLDOWN_SECONDS)
                 .param("headings", json.writeValueAsString(article.headings()))
                 .param("author", article.author(), java.sql.Types.VARCHAR)
                 .param("published", article.publishedOn(), java.sql.Types.DATE).update();
     }
 
-    void fail(Job job, String error, boolean retryable) {
+    void fail(Job job, String error) {
         write(job, """
                 UPDATE web_content SET status='failed', claim_id=NULL, lease_until=NULL,
-                    error_code=:error, retryable=(:retryable AND attempts<3), updated_at=now()
-                """).param("error", error).param("retryable", retryable).update();
+                    error_code=:error, retryable=true, updated_at=now(), retry_at=now()+:cooldown*interval '1 second'
+                """).param("error", error).param("cooldown", RETRY_COOLDOWN_SECONDS).update();
     }
 
     private JdbcClient.StatementSpec write(Job job, String update) {

@@ -7,19 +7,21 @@ import java.net.URI;
 public interface WebPageFetcher {
     Page download(URI url) throws IOException;
 
-    record Page(URI source, byte[] bytes, String charset) {}
+    /** 部分响应仅能用于元数据，不能当成完整正文。 */
+    record Page(URI source, byte[] bytes, String charset, String partialReason) {
+        public Page(URI source, byte[] bytes, String charset) {
+            this(source, bytes, charset, null);
+        }
+    }
 
     final class RejectedPage extends IOException {
         private final String code;
-        private final boolean retryable;
 
-        public RejectedPage(String code, boolean retryable) {
+        public RejectedPage(String code) {
             super(code);
             this.code = code;
-            this.retryable = retryable;
         }
 
         public String code() { return code; }
-        public boolean retryable() { return retryable; }
     }
 }

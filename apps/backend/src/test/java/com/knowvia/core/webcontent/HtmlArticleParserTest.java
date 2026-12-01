@@ -45,6 +45,29 @@ class HtmlArticleParserTest {
     }
 
     @Test
+    void retainsArticleMetadataWhenBodyIsAbsentOrDownloadIsPartial() throws Exception {
+        String html = """
+                <title>示例报道</title><meta property="og:type" content="article">
+                <meta name="author" content="来源作者"><meta name="description" content="来源简介">
+                <meta property="article:published_time" content="2026-12-01">
+                <main><p>请在浏览器打开。</p></main>
+                """;
+        var reached = parse(html);
+        // 已拿到的网页字段来自源站，不会冒充完整正文。
+        assertThat(reached.title()).isEqualTo("示例报道");
+        assertThat(reached.description()).isEqualTo("来源简介");
+        assertThat(reached.author()).isEqualTo("来源作者");
+        assertThat(reached.publishedOn()).hasToString("2026-12-01");
+        assertThat(reached.body()).isNull();
+        assertThat(reached.partialReason()).isEqualTo("no_text");
+        var partial = parser.parse(new WebPageFetcher.Page(URI.create("https://example.test/demo"),
+                html.getBytes(StandardCharsets.UTF_8), "UTF-8", "too_large"));
+        assertThat(partial.description()).isEqualTo(reached.description());
+        assertThat(partial.body()).isNull();
+        assertThat(partial.partialReason()).isEqualTo("too_large");
+    }
+
+    @Test
     void structuredProductRemainsAUsefulBookmarkWithoutArticleMetadata() throws Exception {
         var item = parse("""
                 <title>示例商品</title><meta name="author" content="站点运营者">

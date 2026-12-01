@@ -28,15 +28,26 @@ class WebContentWorker {
     }
 
     private void extract(WebContentRepository.Job job) {
+        WebPageFetcher.Page page;
         try {
-            var page = fetcher.download(URI.create(job.url()));
+            page = fetcher.download(URI.create(job.url()));
+        } catch (WebPageFetcher.RejectedPage rejected) {
+            jobs.fail(job, rejected.code());
+            return;
+        } catch (IOException failure) {
+            jobs.fail(job, PublicWebFetcher.failureCode(failure));
+            return;
+        } catch (IllegalArgumentException failure) {
+            jobs.fail(job, "invalid_response");
+            return;
+        }
+        try {
             jobs.ready(job, parser.parse(page), page.source().toString());
         } catch (WebPageFetcher.RejectedPage rejected) {
-            jobs.fail(job, rejected.code(), rejected.retryable());
-        } catch (IOException failure) {
-            jobs.fail(job, "network", true);
-        } catch (IllegalArgumentException failure) {
-            jobs.fail(job, "unsupported_type", false);
+            jobs.fail(job, rejected.code());
+        } catch (IOException | IllegalArgumentException failure) {
+            // 已收到网页字节时，解析异常与网络失败分别报告。
+            jobs.fail(job, "parse_failed");
         }
     }
 

@@ -1,13 +1,20 @@
 package com.knowvia.core.webcontent;
 
 import java.io.IOException;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPInputStream;
+import java.util.zip.InflaterInputStream;
+import javax.net.ssl.SSLException;
 
 import jakarta.annotation.PreDestroy;
 import org.apache.hc.client5.http.DnsResolver;
@@ -38,10 +45,10 @@ class PublicWebFetcher implements WebPageFetcher {
             try {
                 current = current.resolve(result.redirect());
             } catch (IllegalArgumentException invalid) {
-                throw new RejectedPage("blocked_address", false);
+                throw new RejectedPage("blocked_address");
             }
         }
-        throw new RejectedPage("redirect_limit", false);
+        throw new RejectedPage("redirect_limit");
     }
 
     private static InetAddress[] resolve(URI target) throws IOException {
@@ -50,13 +57,13 @@ class PublicWebFetcher implements WebPageFetcher {
         int port = target.getPort();
         if ((!scheme.equals("http") && !scheme.equals("https")) || host == null || target.getRawUserInfo() != null
                 || (port != -1 && port != (scheme.equals("https") ? 443 : 80))) {
-            throw new RejectedPage("blocked_address", false);
+            throw new RejectedPage("blocked_address");
         }
 
         // 任一解析结果属非公网就整跳拒绝，连接器不得自行二次解析。
         InetAddress[] addresses = InetAddress.getAllByName(host);
         if (addresses.length == 0 || Arrays.stream(addresses).anyMatch(address -> !isPublic(address))) {
-            throw new RejectedPage("blocked_address", false);
+            throw new RejectedPage("blocked_address");
         }
         return addresses;
     }
@@ -95,48 +102,84 @@ class PublicWebFetcher implements WebPageFetcher {
                 .setUserAgent("KnowviaWebReader/1.0").build()) {
             var request = new HttpGet(url);
             request.setHeader("Accept", "text/html, application/xhtml+xml");
-            request.setHeader("Accept-Encoding", "identity");
+            request.setHeader("Accept-Encoding", "gzip, deflate");
             // 取消请求也限制持续发送少量字节的响应。
             var deadline = deadlines.schedule(() -> { request.cancel(); }, 8, TimeUnit.SECONDS);
-            try {
-                return client.execute(request, response -> {
-                    int status = response.getCode();
-                    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
-                        var location = response.getFirstHeader("Location");
-                        if (location == null || location.getValue().isBlank()) throw new RejectedPage("redirect_limit", false);
-                        return new Response(null, location.getValue());
-                    }
-                    if (status < 200 || status >= 300) {
-                        throw new RejectedPage("http_error", status == 408 || status == 429 || status >= 500);
-                    }
-                    var entity = response.getEntity();
-                    if (entity == null || entity.getContentType() == null) throw new RejectedPage("unsupported_type", false);
-                    ContentType type;
-                    try {
-                        type = ContentType.parse(entity.getContentType());
-                    } catch (RuntimeException invalidType) {
-                        throw new RejectedPage("unsupported_type", false);
-                    }
-                    if (type == null || (!type.getMimeType().equals("text/html")
-                            && !type.getMimeType().equals("application/xhtml+xml"))) {
-                        throw new RejectedPage("unsupported_type", false);
-                    }
-                    String encoding = entity.getContentEncoding();
-                    if (encoding != null && !encoding.equalsIgnoreCase("identity")) {
-                        throw new RejectedPage("unsupported_type", false);
-                    }
-                    if (entity.getContentLength() > MAX_BYTES) throw new RejectedPage("too_large", false);
-                    try (var stream = entity.getContent()) {
-                        byte[] bytes = stream.readNBytes(MAX_BYTES + 1);
-                        if (bytes.length > MAX_BYTES) throw new RejectedPage("too_large", false);
-                        String charset = type.getCharset() == null ? null : type.getCharset().name();
-                        return new Response(new Page(url, bytes, charset), null);
-                    }
-                });
+            Page received = null;
+            try (var response = client.executeOpen(null, request, null)) {
+                int status = response.getCode();
+                if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                    var location = response.getFirstHeader("Location");
+                    if (location == null || location.getValue().isBlank()) throw new RejectedPage("redirect_limit");
+                    return new Response(null, location.getValue());
+                }
+                if (status < 200 || status >= 300) throw new RejectedPage("http_status_" + status);
+                var entity = response.getEntity();
+                if (entity == null || entity.getContentType() == null) throw new RejectedPage("unsupported_type");
+                ContentType type;
+                try {
+                    type = ContentType.parse(entity.getContentType());
+                } catch (RuntimeException invalidType) {
+                    throw new RejectedPage("unsupported_type");
+                }
+                if (type == null || (!type.getMimeType().equals("text/html")
+                        && !type.getMimeType().equals("application/xhtml+xml"))) {
+                    throw new RejectedPage("unsupported_type");
+                }
+                String encoding = entity.getContentEncoding();
+                String compression = encoding == null ? "identity" : encoding.strip().toLowerCase(Locale.ROOT);
+                if (!compression.equals("identity") && !compression.equals("gzip") && !compression.equals("deflate")) {
+                    throw new RejectedPage("unsupported_type");
+                }
+                String charset = type.getCharset() == null ? null : type.getCharset().name();
+                try (var stream = decode(entity.getContent(), compression)) {
+                    received = readHtml(url, stream, charset);
+                    // 达到解压后的上限时不继续下载剩余内容。
+                    if (received.partialReason() != null) request.cancel();
+                    return new Response(received, null);
+                }
+            } catch (IOException failure) {
+                if (received != null) return new Response(received, null);
+                if (request.isCancelled() && !(failure instanceof RejectedPage)) throw new RejectedPage("fetch_timeout");
+                throw failure;
             } finally {
                 deadline.cancel(false);
             }
         }
+    }
+
+    private static InputStream decode(InputStream stream, String compression) throws IOException {
+        return switch (compression) {
+            case "gzip" -> new GZIPInputStream(stream);
+            case "deflate" -> new InflaterInputStream(stream);
+            default -> stream;
+        };
+    }
+
+    /** 即使流被中断或超过上限，保留已读前缀供解析器判断元数据。 */
+    static Page readHtml(URI url, InputStream stream, String charset) throws IOException {
+        var output = new ByteArrayOutputStream();
+        byte[] buffer = new byte[8192];
+        try {
+            while (output.size() < MAX_BYTES) {
+                int count = stream.read(buffer, 0, Math.min(buffer.length, MAX_BYTES - output.size()));
+                if (count == -1) return new Page(url, output.toByteArray(), charset);
+                output.write(buffer, 0, count);
+            }
+            return new Page(url, output.toByteArray(), charset, stream.read() == -1 ? null : "too_large");
+        } catch (IOException interrupted) {
+            if (output.size() == 0) throw interrupted;
+            return new Page(url, output.toByteArray(), charset, failureCode(interrupted));
+        }
+    }
+
+    static String failureCode(IOException failure) {
+        if (failure instanceof UnknownHostException) return "dns_failed";
+        if (failure instanceof SocketTimeoutException) return "fetch_timeout";
+        if (failure instanceof SSLException) return "tls_failed";
+        if (failure instanceof ConnectException) return "connect_failed";
+        if (failure instanceof java.util.zip.ZipException) return "invalid_encoding";
+        return "response_interrupted";
     }
 
     @PreDestroy

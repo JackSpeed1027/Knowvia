@@ -35,7 +35,23 @@ class HtmlArticleParser {
                 || nodes.stream().anyMatch(node -> typeMatches(node, "product"));
         String title = firstUseful(meta(document, "meta[property=og:title]"),
                 article == null ? null : article.path("headline").asString(""), document.title());
-        if (!articleExpected && product) return new Article(limit(title, 500), null, "product", null, null, List.of());
+        String description = firstUseful(meta(document, "meta[property=og:description]"), meta(document, "meta[name=description]"),
+                article == null ? null : article.path("description").asString(""));
+        String author = firstUseful(meta(document, "meta[name=author]"), authorName(article));
+        LocalDate date = parseDate(firstUseful(meta(document, "meta[property=article:published_time]"),
+                article == null ? null : article.path("datePublished").asString("")));
+        String cleanAuthor = author.isBlank() || author.contains("://") ? null : limit(author, 250);
+        title = title.isBlank() ? null : limit(title, 500);
+        description = description.isBlank() ? null : limit(description, 500);
+        String kind = articleExpected ? "article" : product ? "product" : "web";
+        // 只收到网页开头时仍保存可信元数据，正文及阅读辅助等待完整提取。
+        if (page.partialReason() != null || (!articleExpected && product)) {
+            if (page.partialReason() != null && title == null && description == null && cleanAuthor == null && date == null) {
+                throw new RejectedPage(page.partialReason());
+            }
+            return new Article(title, null, kind, articleExpected ? cleanAuthor : null,
+                    articleExpected ? date : null, List.of(), description, page.partialReason());
+        }
 
         document.select("script,style,template,noscript,nav,aside,footer,form,[hidden],[aria-hidden=true],"
                 + ".author-bio,.author-card,.post-card,.related-posts,[itemtype$=/Person]").remove();
@@ -47,14 +63,13 @@ class HtmlArticleParser {
         // 已知文章可回退到 main。普通网页只有明确正文结构时才进入文章阅读模式。
         if (body.text().isEmpty() && articleExpected) body = bodyFrom(root);
         if (body.text().isEmpty()) {
-            if (articleExpected) throw new RejectedPage("no_text", false);
-            return new Article(limit(title, 500), null, "web", null, null, List.of());
+            if (title == null && description == null && cleanAuthor == null && date == null) {
+                throw new RejectedPage("no_text");
+            }
+            return new Article(title, null, kind, articleExpected ? cleanAuthor : null,
+                    articleExpected ? date : null, List.of(), description, articleExpected ? "no_text" : null);
         }
-        String author = firstUseful(meta(document, "meta[name=author]"), authorName(article));
-        LocalDate date = parseDate(firstUseful(meta(document, "meta[property=article:published_time]"),
-                article == null ? null : article.path("datePublished").asString("")));
-        return new Article(limit(title, 500), body.text(), "article",
-                author.isBlank() || author.contains("://") ? null : limit(author, 250), date, body.headings());
+        return new Article(title, body.text(), "article", cleanAuthor, date, body.headings(), description, null);
     }
 
     private static Body strongestBody(Iterable<Element> candidates) {
@@ -166,5 +181,5 @@ class HtmlArticleParser {
 
     private record Body(String text, List<WebContentService.Heading> headings) {}
     record Article(String title, String body, String kind, String author, LocalDate publishedOn,
-                   List<WebContentService.Heading> headings) {}
+                   List<WebContentService.Heading> headings, String description, String partialReason) {}
 }

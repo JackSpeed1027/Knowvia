@@ -38,6 +38,8 @@ export type WebContent = {
   sourceUrl: string | null;
   errorCode: string | null;
   retryable: boolean;
+  sourceDescription: string | null;
+  retryAt: string | null;
   kind: "article" | "product" | "web" | null;
   author: string | null;
   publishedOn: string | null;

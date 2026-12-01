@@ -16,11 +16,30 @@ const failures: Record<string, string> = {
   blocked_address: "此地址无法作为公开网页提取。",
   unsupported_type: "来源返回的内容格式暂不支持。",
   redirect_limit: "来源跳转次数过多或跳转无效。",
-  too_large: "网页超过提取大小限制。",
+  too_large: "网页超过提取大小限制，未完成正文下载。",
   http_error: "原网站暂未返回可读取的正文。",
   no_text: "未找到可读取的正文，页面可能需要登录或在浏览器执行脚本。",
-  network: "连接网页时出现网络错误或超时。",
+  network: "上次提取未完成，当时没有记录具体失败阶段。重试可重新诊断。",
+  dns_failed: "Knowvia 后端未能解析网站域名，尚未收到网页响应。浏览器可能使用不同的 DNS 或代理。",
+  connect_failed: "Knowvia 后端未能与网站建立连接。若浏览器可访问，可先打开原网页。",
+  tls_failed: "Knowvia 后端未能建立 HTTPS 安全连接。",
+  fetch_timeout: "Knowvia 后端下载网页超时。",
+  response_interrupted: "网页响应未完整接收。",
+  invalid_encoding: "网站返回的压缩数据无法解码。",
+  invalid_response: "网站或链接返回了无法处理的响应。",
+  parse_failed: "已下载网页，正文解析未完成。",
+  worker_interrupted: "后台提取中断，请重新发起。",
+  http_status_401: "原站要求登录（HTTP 401）。可在浏览器打开原网页。",
+  http_status_403: "原站拒绝了 Knowvia 的请求（HTTP 403）。可在浏览器打开原网页。",
+  http_status_404: "原站报告页面不存在（HTTP 404）。请检查链接。",
+  http_status_429: "原站暂时限制请求（HTTP 429）。请稍后重试。",
 };
+
+function extractionIssue(code: string) {
+  if (failures[code]) return failures[code];
+  if (/^http_status_[1-5][0-9]{2}$/.test(code)) return `原站返回 HTTP ${code.slice(12)}，本次未取得网页正文。`;
+  return "网页提取未完成。";
+}
 
 export function webContentLabel(status = "not_started") {
   return labels[status] ?? labels.not_started;
@@ -62,6 +81,7 @@ export function WebReader({ api, resource, classifications, onEdit }: {
   const [refresh, setRefresh] = useState(0);
   const [reading, setReading] = useState(false);
   const [target, setTarget] = useState<number | null>(null);
+  const [now, setNow] = useState(Date.now);
   const readerTitle = useRef<HTMLHeadingElement>(null);
   const overviewTitle = useRef<HTMLHeadingElement>(null);
 
@@ -106,6 +126,19 @@ export function WebReader({ api, resource, classifications, onEdit }: {
   const metadata = [sourceHost(resource.url), isArticle ? content.author : null,
     isArticle ? content.publishedOn : null].filter(Boolean).join(" · ");
   const status = content?.status === "ready" && !readable ? "metadata_ready" : content?.status;
+  const retryAt = content?.retryAt;
+  // 以服务端的可重试时间为准，详情重新打开后仍可恢复冷却显示。
+  useEffect(() => {
+    if (!retryAt) return;
+    const update = () => {
+      setNow(Date.now());
+      if (Date.now() >= Date.parse(retryAt)) clearInterval(timer);
+    };
+    const timer = setInterval(update, 250);
+    update();
+    return () => clearInterval(timer);
+  }, [retryAt]);
+  const cooling = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
   const source = <a href={resource.url} target="_blank" rel="noreferrer">打开原网页 ↗</a>;
   const paragraphId = `web-source-${resourceId}`;
 
@@ -141,12 +174,13 @@ export function WebReader({ api, resource, classifications, onEdit }: {
     <section className="web-reader" aria-label="资料概览">
       <h2 ref={overviewTitle} tabIndex={-1}>{title}</h2>
       <p className="resource-meta">{metadata}{content?.kind === "product" ? " · 商品页" : ""}</p>
+      {content?.sourceDescription && <p><strong>原站简介</strong> · {content.sourceDescription}</p>}
       <div className="bar resource-overview-actions">
         {readable && <button type="button" className="primary" onClick={() => openParagraph(null)}>阅读全文</button>}
         {source}
         <button type="button" onClick={onEdit}>编辑分类</button>
-        {(status === "not_started" || status === "needs_refresh" || content?.retryable) && (
-          <button type="button" disabled={busy} onClick={retry}>
+        {(status === "not_started" || status === "needs_refresh" || status === "failed" || content?.retryable) && (
+          <button type="button" disabled={busy || cooling > 0} onClick={retry}>
             {status === "not_started" ? "提取正文" : status === "needs_refresh" ? "重新提取正文" : "重试提取"}
           </button>
         )}
@@ -159,9 +193,8 @@ export function WebReader({ api, resource, classifications, onEdit }: {
       {error && <p role="alert">{error} <button type="button" onClick={() => setRefresh((value) => value + 1)}>刷新状态</button></p>}
       {!error && <p className="resource-meta" role="status">{content ? webContentLabel(status) : "正在读取网页信息…"}</p>}
       {status === "needs_refresh" && <p>建议重新提取这条资料，以确认正文内容。</p>}
-      {status === "failed" && (
-        <p>{failures[content?.errorCode ?? ""] ?? "网页提取未完成。"}</p>
-      )}
+      {(status === "failed" || (status === "metadata_ready" && content?.errorCode)) &&
+        <p>{extractionIssue(content?.errorCode ?? "")}{cooling > 0 && ` ${cooling} 秒后可重试。`}</p>}
       {readable && content.bodyVersion && (
         <ReadingAssistancePanel key={content.bodyVersion} api={api} resourceId={resourceId}
           bodyVersion={content.bodyVersion} hasOriginalOutline={Boolean(content.headings?.length)}

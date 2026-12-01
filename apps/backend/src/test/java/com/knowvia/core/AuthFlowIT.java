@@ -431,6 +431,20 @@ class AuthFlowIT {
         String retry = own + "/resources/" + json.readTree(saved.body()).get("resource").get("id").asString();
         var failed = awaitContent(alice, retry, "failed");
         assertThat(failed.get("retryable").asBoolean()).isTrue();
+        // 旧版三次用尽且标记不可重试。导入另一资料后，旧条目仍支持开启新一轮。
+        var failedResource = UUID.fromString(retry.substring(retry.lastIndexOf('/') + 1));
+        jdbc.sql("UPDATE web_content SET attempts=3, retryable=false WHERE resource_id=:id").param("id", failedResource).update();
+        var partial = alice.post(own + "/resources", "{\"url\":\"https://example.test/partial\"}", true);
+        assertThat(partial.statusCode()).isEqualTo(201);
+        String partialId = json.readTree(partial.body()).path("resource").path("id").asString();
+        String partialPath = own + "/resources/" + partialId;
+        var metadata = awaitContent(alice, partialPath, "metadata_ready");
+        assertThat(metadata.path("title").asString()).isEqualTo("部分可用的资料");
+        assertThat(metadata.path("sourceDescription").asString()).isEqualTo("可用的网页简介");
+        assertThat(metadata.path("bodyVersion").isNull()).isTrue();
+        assertThat(awaitContent(alice, retry, "failed").path("retryable").asBoolean()).isTrue();
+        assertThat(json.readTree(alice.post(retry + "/content/retry", "", true).body()).path("status").asString()).isEqualTo("failed");
+        jdbc.sql("UPDATE web_content SET retry_at=now()-interval '1 second' WHERE resource_id=:id").param("id", failedResource).update();
         assertThat(alice.post(retry + "/content/retry", "", true).statusCode()).isEqualTo(200);
         assertThat(awaitContent(alice, retry, "ready").get("body").asString()).contains("第一段");
         assertThat(json.readTree(alice.get(retry).body()).get("resource")
@@ -478,7 +492,14 @@ class AuthFlowIT {
             var temporaryFailure = new AtomicBoolean(true);
             return uri -> {
                 if (uri.getPath().equals("/temporary") && temporaryFailure.getAndSet(false)) {
-                    throw new WebPageFetcher.RejectedPage("http_error", true);
+                    throw new WebPageFetcher.RejectedPage("http_error");
+                }
+                if (uri.getPath().equals("/partial")) {
+                    String partial = """
+                            <title>部分可用的资料</title><meta name="description" content="可用的网页简介">
+                            <meta property="og:type" content="article">
+                            """;
+                    return new WebPageFetcher.Page(uri, partial.getBytes(StandardCharsets.UTF_8), "UTF-8", "too_large");
                 }
                 String html = "<title>测试网页</title><nav>导航文字</nav><article><p>第一段：用于验证网页正文和持久化功能。"
                         + "</p><p>第二段：解析后的文本将在资料详情中显示。</p></article>";
