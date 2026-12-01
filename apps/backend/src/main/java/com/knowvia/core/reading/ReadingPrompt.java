@@ -7,6 +7,7 @@ import java.util.Map;
 import com.knowvia.core.model.ChatModel;
 import org.springframework.stereotype.Component;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -61,7 +62,15 @@ class ReadingPrompt {
 
     Result validate(String text, Input input) throws ChatModel.Failure {
         try {
-            JsonNode node = json.readTree(text);
+            // 部分兼容模型会包一层 Markdown 围栏，仅接受完整围栏和单个 JSON 值。
+            String value = text.strip();
+            int firstLine = value.indexOf('\n');
+            if (firstLine > 0 && value.endsWith("\n```")
+                    && value.substring(0, firstLine).strip().matches("(?i)```(?:json)?")) {
+                value = value.substring(firstLine + 1, value.length() - 4).strip();
+            }
+            JsonNode node = json.reader().with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).readTree(value);
+            if (node == null) throw new ChatModel.Failure("reading_output_format");
             String summary = text(node.path("summary"), 800);
             if (summary == null || !node.path("points").isArray()) throw new ChatModel.Failure("reading_output_format");
             var points = items(node.path("points"), input, 6);

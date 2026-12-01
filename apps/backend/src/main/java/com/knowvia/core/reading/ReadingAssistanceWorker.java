@@ -32,16 +32,21 @@ class ReadingAssistanceWorker {
     private void generate(ReadingAssistanceRepository.Job job) {
         var source = content.read(job.workspace(), job.resource());
         if (!job.version().equals(source.bodyVersion())) {
-            jobs.finish(job, null, null, "content_changed");
+            jobs.finish(job, null, null, new ChatModel.Failure("content_changed"));
             return;
         }
         try {
+            // 新任务使用入队时的供应商及模型；仅旧任务在领取后补齐选择。
+            var choice = job.provider() == null ? model.choice(job.workspace())
+                    : new WorkspaceModels.Choice(job.provider(), job.requestedModel());
+            if (choice == null) throw new ChatModel.Failure("not_configured");
             var input = prompt.prepare(source.body(), source.headings().isEmpty());
-            // 由任务归属选凭据，不能复用浏览器提交的密钥或其他用户的配置。
-            var reply = model.generate(job.workspace(), input.instructions(), input.jsonContent());
+            if (!jobs.phase(job, choice, "waiting_model")) return;
+            var reply = model.generate(job.workspace(), choice, input.instructions(), input.jsonContent());
+            if (!jobs.phase(job, choice, "validating")) return;
             jobs.finish(job, prompt.validate(reply.text(), input), reply.model(), null);
         } catch (ChatModel.Failure failure) {
-            jobs.finish(job, null, null, failure.code());
+            jobs.finish(job, null, null, failure);
         }
     }
 }

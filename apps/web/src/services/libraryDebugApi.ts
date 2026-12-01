@@ -53,6 +53,12 @@ export type ReadingAssistance = {
   model: string | null;
   errorCode: string | null;
   currentBodyVersion: string | null;
+  progress: {
+    phase: "preparing" | "waiting_model" | "validating" | null;
+    provider: string | null; requestedModel: string | null;
+    startedAt: string | null; updatedAt: string;
+    httpStatus: number | null; retryAt: string | null;
+  } | null;
 };
 type OrganizationResult = { item: Classified; changedCount: number; inboxCount: number };
 type BatchOrganizationResult = { selectedCount: number; changedCount: number; inboxCount: number };

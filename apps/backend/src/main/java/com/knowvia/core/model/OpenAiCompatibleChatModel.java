@@ -1,6 +1,9 @@
 package com.knowvia.core.model;
 
+import java.net.ConnectException;
 import java.net.URI;
+import java.net.UnknownHostException;
+import java.net.http.HttpConnectTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -15,6 +18,7 @@ import java.util.concurrent.TimeoutException;
 import jakarta.annotation.PreDestroy;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+import javax.net.ssl.SSLHandshakeException;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 
@@ -46,7 +50,7 @@ class OpenAiCompatibleChatModel implements ChatModel {
         this.jsonMode = jsonMode;
     }
 
-    private static URI endpoint(String baseUrl) {
+    static URI endpoint(String baseUrl) {
         if (baseUrl.isEmpty()) return null;
         try {
             URI uri = URI.create(baseUrl);
@@ -69,65 +73,85 @@ class OpenAiCompatibleChatModel implements ChatModel {
     @Override
     public Reply generateJson(String instructions, String content) throws Failure {
         if (!configured()) throw new Failure("not_configured");
-        boolean officialDeepSeek = "https".equals(endpoint.getScheme()) && "api.deepseek.com".equalsIgnoreCase(endpoint.getHost());
-        return generate(endpoint, name, apiKey, jsonMode, officialDeepSeek, instructions, content);
+        var provider = java.util.Arrays.stream(ModelProvider.values())
+                .filter(preset -> preset.base != null && preset.base.getHost().equalsIgnoreCase(endpoint.getHost()))
+                .findFirst().orElse(ModelProvider.GATEWAY);
+        return generate(provider, endpoint, name, apiKey, jsonMode, instructions, content);
     }
 
     /** 网页凭据使用服务端指定的供应商地址，浏览器提交内容不能改变密钥的发送目标。 */
-    Reply generateDeepSeek(URI base, String model, String key, String instructions, String content) throws Failure {
-        return generate(base.resolve("chat/completions"), model, key, true, true, instructions, content);
+    Reply generate(ModelProvider provider, URI base, String model, String key, String instructions, String content) throws Failure {
+        return generate(provider, base.resolve("chat/completions"), model, key, provider.jsonMode, instructions, content);
     }
 
-    void checkDeepSeek(URI base, String model, String key) throws Failure {
-        // GET /models 只核对鉴权和目标模型是否存在，不提交任何文章内容。
-        var body = send(HttpRequest.newBuilder(base.resolve("models")).header("Authorization", "Bearer " + key).GET(),
+    void check(ModelProvider provider, URI base, String model, String key) throws Failure {
+        // 通义千问使用真实极短请求验证模型访问。其余预设使用已公布的模型列表接口。
+        if (provider == ModelProvider.QWEN) {
+            send(provider, chatRequest(base.resolve("chat/completions"), key,
+                    payload(provider, model, 32, false, "Reply briefly.", "Say OK.")), Duration.ofSeconds(12));
+            return;
+        }
+        var body = send(provider, HttpRequest.newBuilder(base.resolve("models")).header("Authorization", "Bearer " + key).GET(),
                 Duration.ofSeconds(8));
         for (var entry : body.path("data")) {
-            if (model.equals(entry.path("id").asString(""))) return;
+            if (model.equals(entry.path("id").asString("").replaceFirst("^models/", ""))) return;
         }
         throw new Failure("model_missing");
     }
 
-    private Reply generate(URI target, String model, String key, boolean structured, boolean deepSeek,
+    private Reply generate(ModelProvider provider, URI target, String model, String key, boolean structured,
                            String instructions, String content)
             throws Failure {
-        var payload = json.createObjectNode();
-        payload.put("model", model).put("max_tokens", maxOutputTokens);
-        payload.set("messages", json.valueToTree(List.of(Map.of("role", "system", "content", instructions),
-                Map.of("role", "user", "content", content))));
-        if (structured) payload.putObject("response_format").put("type", "json_object");
-        // 短 JSON 生成把输出额度留给最终答案。自定义兼容服务不发送 DeepSeek 专有参数。
-        if (deepSeek) payload.putObject("thinking").put("type", "disabled");
         if (maxOutputTokens <= 0 || timeout.isNegative() || timeout.isZero() || timeout.compareTo(Duration.ofSeconds(90)) > 0) {
             throw new Failure("not_configured");
         }
-        var request = HttpRequest.newBuilder(target).header("Content-Type", "application/json");
-        if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
-        var body = send(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))), timeout);
+        var request = chatRequest(target, key, payload(provider, model, maxOutputTokens, structured, instructions, content));
+        var body = send(provider, request, timeout);
         var choice = body.path("choices").path(0);
         String answer = choice.path("message").path("content").asString("");
         if ("length".equals(choice.path("finish_reason").asString(""))) throw new Failure("model_output_truncated");
+        if ("content_filter".equals(choice.path("finish_reason").asString(""))) throw new Failure("model_content_blocked");
         if (answer.isBlank()) throw new Failure("model_output_empty");
         return new Reply(answer, body.path("model").asString(model));
     }
 
-    private tools.jackson.databind.JsonNode send(HttpRequest.Builder request, Duration deadline) throws Failure {
+    private tools.jackson.databind.node.ObjectNode payload(ModelProvider provider, String model, int tokens,
+                                                          boolean structured, String instructions, String content) {
+        var payload = json.createObjectNode();
+        payload.put("model", model).put(provider.tokenField, tokens);
+        payload.set("messages", json.valueToTree(List.of(Map.of("role", "system", "content", instructions),
+                Map.of("role", "user", "content", content))));
+        if (structured) payload.putObject("response_format").put("type", "json_object");
+        // 只向支持此开关的供应商发送专有参数，给短结构化回答留出输出空间。
+        if (provider == ModelProvider.DEEPSEEK) payload.putObject("thinking").put("type", "disabled");
+        return payload;
+    }
+
+    private HttpRequest.Builder chatRequest(URI target, String key, tools.jackson.databind.JsonNode payload) {
+        var request = HttpRequest.newBuilder(target).header("Content-Type", "application/json");
+        if (!key.isEmpty()) request.header("Authorization", "Bearer " + key);
+        return request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload)));
+    }
+
+    private tools.jackson.databind.JsonNode send(ModelProvider provider, HttpRequest.Builder request, Duration deadline) throws Failure {
         var pending = http.sendAsync(request.timeout(deadline).build(), HttpResponse.BodyHandlers.ofString());
         try {
             // 同时限制响应头和正文读取，供应商半途卡住时也能在租约到期前释放工作线程。
             var response = pending.get(deadline.toMillis(), TimeUnit.MILLISECONDS);
-            switch (response.statusCode()) {
-                case 200 -> { /* 成功响应继续校验内容。 */ }
-                case 401, 403 -> throw new Failure("model_auth");
-                case 429 -> throw new Failure("model_rate_limit");
-                default -> throw new Failure(response.statusCode() >= 500 ? "model_unavailable" : "model_request");
+            if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                throw ModelErrors.http(provider, response.statusCode(), response.body(), response.headers(), json);
             }
             return json.readTree(response.body());
         } catch (TimeoutException timeoutFailure) {
             pending.cancel(true);
             throw new Failure("model_timeout");
         } catch (ExecutionException connectionFailure) {
-            throw new Failure(connectionFailure.getCause() instanceof HttpTimeoutException ? "model_timeout" : "model_unavailable");
+            Throwable cause = connectionFailure.getCause();
+            if (cause instanceof ConnectException || cause instanceof UnknownHostException
+                    || cause instanceof SSLHandshakeException || cause instanceof HttpConnectTimeoutException) {
+                throw new Failure("model_connection");
+            }
+            throw new Failure(cause instanceof HttpTimeoutException ? "model_timeout" : "model_network");
         } catch (JacksonException invalidJson) {
             throw new Failure("model_response_format");
         } catch (InterruptedException interrupted) {

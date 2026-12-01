@@ -1,22 +1,17 @@
 import { useEffect, useState } from "react";
 import { AuthRequestError } from "../services/authApi";
 import { workspaceError, type LibraryApi, type ReadingAssistance } from "../services/libraryDebugApi";
+import { modelFailureMessages, modelProviderLabels } from "../services/modelFeedback";
 
-const failureMessages: Record<string, string> = {
-  model_auth: "模型服务未通过鉴权，请检查后端密钥。",
-  model_rate_limit: "模型服务暂时限流，请稍后重试。",
-  model_timeout: "模型响应超时，请稍后重试。",
-  model_unavailable: "暂时无法连接模型服务。",
-  model_request: "模型服务未接受请求，请检查模型名称及协议配置。",
-  invalid_output: "模型返回的内容或段落引用不符合要求。",
-  model_output_empty: "模型未返回可用的梗概，请重试。",
-  model_output_truncated: "模型输出在完成前已截断，请重试。",
-  model_response_format: "模型服务返回了无法读取的响应，请重试。",
-  reading_output_format: "模型未按要求生成梗概，请重试。",
-  reading_references_missing: "模型未提供可定位到正文的重点，请重试。",
-  credential_unavailable: "暂时无法读取工作空间的 API 密钥，请检查服务器加密配置。",
-  worker_interrupted: "生成多次中断，任务已结束。",
+const runningLabels = {
+  preparing: "正在准备正文",
+  waiting_model: "等待模型响应",
+  validating: "正在核验正文引用",
 };
+
+function apiError(failure: unknown) {
+  return failure instanceof TypeError ? "浏览器暂时无法联系 Knowvia，请检查网络后查询任务状态。" : workspaceError(failure);
+}
 
 /** 只在资料概览读取任务状态。离开时停止轮询，服务端任务继续运行。 */
 export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOriginalOutline, onJump, onRefreshBody }: {
@@ -42,8 +37,11 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
         setView(body);
         setError("");
         if (body.status === "queued" || body.status === "running") timer = setTimeout(read, 1500);
+        // 冷却结束后向服务器核对能否重试。较长等待分段计时，避免频繁请求。
+        const retryAt = body.progress?.retryAt;
+        if (retryAt) timer = setTimeout(read, Math.max(1500, Math.min(30_000, Date.parse(retryAt) - Date.now())));
       } catch (failure) {
-        if (active) setError(workspaceError(failure));
+        if (active) setError(apiError(failure));
       }
     }
     void read();
@@ -62,7 +60,7 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
       setRefresh((value) => value + 1);
     } catch (failure) {
       setError(failure instanceof AuthRequestError && failure.status === 409
-        ? "正文已更新，请刷新正文后再生成。" : workspaceError(failure));
+        ? "正文已更新，请刷新正文后再生成。" : apiError(failure));
     } finally {
       setBusy(false);
     }
@@ -71,6 +69,8 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
   const matchingSource = view?.currentBodyVersion === bodyVersion;
   const canJump = matchingSource && view?.status === "ready";
   const result = view?.result;
+  const progress = view?.progress;
+  const coolingDown = Boolean(progress?.retryAt);
 
   return (
     <section className="reading-assistance" aria-label="AI 阅读辅助">
@@ -80,12 +80,15 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
       {view && !matchingSource && (
         <p>正文版本已更新。 <button type="button" onClick={onRefreshBody}>刷新正文</button></p>
       )}
-      {view?.status === "queued" && <p role="status">等待模型生成…</p>}
-      {view?.status === "running" && <p role="status">正在生成梗概和重点…</p>}
+      {view && view.status !== "not_started" && view.status !== "stale" && <TaskStatus view={view} />}
       {view?.status === "stale" && <p>以下已有结果对应旧版正文，重新生成后可定位到当前内容。</p>}
       {view?.status === "failed" && (
-        <p role="alert">{failureMessages[view.errorCode ?? ""] ?? "生成失败。"}
-          {view.configured && !view.canGenerate && matchingSource && " 这个正文版本已达到尝试上限。"}</p>
+        <p role="alert">{modelFailureMessages[view.errorCode ?? ""] ?? "生成失败。"}
+          {progress?.httpStatus && `（HTTP ${progress.httpStatus}）`}
+          {view.configured && !view.canGenerate && !coolingDown && matchingSource && " 这个正文版本已达到尝试上限。"}
+          {["model_auth", "model_permission", "model_balance", "model_quota", "model_missing"].includes(view.errorCode ?? "") &&
+            <> <a href="#/settings">检查模型配置</a></>}
+        </p>
       )}
       {error && <p role="alert">{error} <button type="button" onClick={onRefreshBody}>刷新正文</button>
         {" "}<button type="button" onClick={() => setRefresh((value) => value + 1)}>查询生成状态</button></p>}
@@ -120,5 +123,33 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
         </>
       )}
     </section>
+  );
+}
+
+/** 只呈现已知阶段和实际等待时间。计时不进入实时播报，避免读屏反复打断。 */
+function TaskStatus({ view }: { view: ReadingAssistance }) {
+  const progress = view.progress;
+  const inFlight = view.status === "queued" || view.status === "running";
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!inFlight && !progress?.retryAt) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [inFlight, progress?.retryAt]);
+  const from = progress?.startedAt ?? progress?.updatedAt;
+  const elapsed = from ? Math.max(0, Math.floor(((inFlight ? now : Date.parse(progress!.updatedAt)) - Date.parse(from)) / 1000)) : null;
+  const remaining = progress?.retryAt ? Math.max(0, Math.ceil((Date.parse(progress.retryAt) - now) / 1000)) : null;
+  const label = view.status === "queued" ? "已排队" : view.status === "running"
+    ? runningLabels[progress?.phase ?? "waiting_model"] : view.status === "ready" ? "生成完成" : "生成失败";
+  const provider = progress?.provider ? modelProviderLabels[progress.provider] ?? progress.provider : null;
+  const model = view.model ?? progress?.requestedModel;
+  return (
+    <div className="ai-run-status">
+      <strong role="status">{label}</strong>
+      {(provider || model) && <span>{[provider, model].filter(Boolean).join(" · ")}</span>}
+      {elapsed !== null && (inFlight || progress?.startedAt) && <span>{inFlight ? "已等待" : "用时"} {elapsed} 秒</span>}
+      {remaining !== null && <span>{remaining > 0 ? `供应商要求等待 ${remaining} 秒后重试` : "正在确认重试状态…"}</span>}
+      {inFlight && <small>可以继续阅读或关闭详情，任务会在后台运行。</small>}
+    </div>
   );
 }

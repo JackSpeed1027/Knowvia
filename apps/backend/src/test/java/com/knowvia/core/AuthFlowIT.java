@@ -134,6 +134,7 @@ class AuthFlowIT {
                 .run("--server.port=0", "--spring.flyway.schemas=" + schema,
                         "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
                         "--knowvia.reading-assistance.poll-delay-ms=80", "--knowvia.model.deepseek-base-url=" + provider.base(),
+                        "--knowvia.model.openai-base-url=" + provider.base() + "openai/",
                         "--knowvia.model.vault-master-key=", "--knowvia.model.vault-key-file=" + temporaryFiles.resolve("vault.key"));
     }
 
@@ -171,6 +172,44 @@ class AuthFlowIT {
         assertThat(awaitReading(bob, endpoint, "failed").path("canGenerate").asBoolean()).isTrue();
         assertThat(bob.post(endpoint, json.createObjectNode().put("bodyVersion", version).toString(), true).statusCode()).isEqualTo(200);
         assertThat(awaitReading(bob, endpoint, "ready").path("model").asString()).isEqualTo("fixture-bob-model");
+        verifyProviderSwitch(bob, base, settings);
+    }
+
+    /** 连接与生成均走第二个协议夹具，刷新后仍有真实阶段及供应商重试时间。 */
+    private void verifyProviderSwitch(Client bob, String base, String settings) throws Exception {
+        String openai = "{\"provider\":\"openai\",\"model\":\"gpt-4.1-mini\",\"apiKey\":\"fixture-openai\"}";
+        var switched = bob.post(settings, openai, true);
+        assertThat(switched.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(switched.body()).path("model").asString()).isEqualTo("gpt-4.1-mini");
+        assertThat(json.readTree(bob.post(settings + "/test?provider=openai", "", true).body()).path("connected").asBoolean()).isTrue();
+        var item = bob.post(base, "{\"url\":\"https://example.test/second-provider\"}", true);
+        assertThat(item.statusCode()).isEqualTo(201);
+        String resource = base + "/" + json.readTree(item.body()).path("resource").path("id").asString();
+        String version = awaitContent(bob, resource, "ready").path("bodyVersion").asString();
+        String endpoint = resource + "/reading-assistance";
+        String request = json.createObjectNode().put("bodyVersion", version).toString();
+        assertThat(bob.post(endpoint, request, true).statusCode()).isEqualTo(200);
+        var running = awaitReading(bob, endpoint, "running").path("progress");
+        assertThat(running.path("provider").asString()).isEqualTo("openai");
+        assertThat(running.path("startedAt").asString()).isNotBlank();
+
+        // 切换默认值不改变运行中的模型，冷却结束后可以显式选择用哪家重试。
+        assertThat(bob.post(settings, "{\"provider\":\"deepseek\"}", true).statusCode()).isEqualTo(200);
+        var failed = awaitReading(bob, endpoint, "failed");
+        assertThat(failed.path("errorCode").asString()).isEqualTo("model_rate_limit");
+        assertThat(failed.path("progress").path("httpStatus").asInt()).isEqualTo(429);
+        assertThat(bob.post(settings, "{\"provider\":\"openai\"}", true).statusCode()).isEqualTo(200);
+        var cooling = awaitReading(bob, endpoint, "failed");
+        assertThat(cooling.path("progress").path("retryAt").asString()).isNotBlank();
+        assertThat(cooling.path("canGenerate").asBoolean()).isFalse();
+        assertThat(json.readTree(bob.post(endpoint, request, true).body()).path("status").asString()).isEqualTo("failed");
+        for (int attempt = 0; attempt < 30; attempt++) {
+            if (json.readTree(bob.get(endpoint).body()).path("canGenerate").asBoolean()) break;
+            Thread.sleep(150);
+        }
+        assertThat(bob.post(endpoint, request, true).statusCode()).isEqualTo(200);
+        assertThat(awaitReading(bob, endpoint, "ready").path("model").asString()).isEqualTo("fixture-openai-result");
+        assertThat(bob.post(settings, "{\"provider\":\"deepseek\"}", true).statusCode()).isEqualTo(200);
     }
 
     private static final class DeepSeekFixture implements AutoCloseable {
@@ -204,6 +243,39 @@ class AuthFlowIT {
                     byte[] payload = output.writeValueAsBytes(reply);
                     exchange.sendResponseHeaders(accepted ? 200 : 401, payload.length);
                     exchange.getResponseBody().write(payload);
+                }
+            });
+            server.createContext("/openai/models", exchange -> {
+                try (exchange) {
+                    boolean accepted = "Bearer fixture-openai".equals(exchange.getRequestHeaders().getFirst("Authorization"));
+                    byte[] payload = "{\"data\":[{\"id\":\"gpt-4.1-mini\"}]}".getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(accepted ? 200 : 401, payload.length);
+                    exchange.getResponseBody().write(payload);
+                }
+            });
+            var openAiCalls = new AtomicInteger();
+            server.createContext("/openai/chat/completions", exchange -> {
+                try (exchange) {
+                    var output = new ObjectMapper();
+                    var request = output.readTree(exchange.getRequestBody());
+                    boolean accepted = "Bearer fixture-openai".equals(exchange.getRequestHeaders().getFirst("Authorization"))
+                            && request.has("max_completion_tokens") && !request.has("thinking");
+                    if (accepted && openAiCalls.getAndIncrement() == 0) {
+                        // 等待阶段可被真实 HTTP 客户端读到，之后返回官方形状的限流提示。
+                        java.util.concurrent.locks.LockSupport.parkNanos(Duration.ofMillis(500).toNanos());
+                        exchange.getResponseHeaders().set("Retry-After", "2");
+                        byte[] payload = "{\"error\":{\"code\":\"rate_limit_exceeded\"}}".getBytes(StandardCharsets.UTF_8);
+                        exchange.sendResponseHeaders(429, payload.length);
+                        exchange.getResponseBody().write(payload);
+                    } else {
+                        var reply = output.createObjectNode().put("model", "fixture-openai-result");
+                        reply.putArray("choices").addObject().putObject("message").put("content", """
+                                {"summary":"第二个供应商结果。","points":[{"text":"阅读要点","paragraph":1}]}
+                                """);
+                        byte[] bytes = output.writeValueAsBytes(reply);
+                        exchange.sendResponseHeaders(accepted ? 200 : 400, bytes.length);
+                        exchange.getResponseBody().write(bytes);
+                    }
                 }
             });
             server.start();

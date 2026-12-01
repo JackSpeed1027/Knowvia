@@ -54,4 +54,13 @@ class ReadingPromptTest {
         assertThat(result.partial()).isTrue();
         assertThat(result.navigation()).isEmpty();
     }
+
+    @Test
+    void readsOneJsonFenceButRejectsTrailingContent() throws Exception {
+        // 某些兼容模型只靠提示词输出 JSON，允许完整 Markdown 围栏，拒绝附带内容。
+        var input = prompt.prepare("第一段", false);
+        String body = "{\"summary\":\"梗概\",\"points\":[{\"text\":\"重点\",\"paragraph\":1}]}";
+        assertThat(prompt.validate("```json\n" + body + "\n```", input).points()).hasSize(1);
+        assertThatThrownBy(() -> prompt.validate(body + " {}", input)).isInstanceOf(ChatModel.Failure.class);
+    }
 }

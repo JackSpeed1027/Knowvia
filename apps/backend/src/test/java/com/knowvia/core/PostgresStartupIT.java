@@ -31,12 +31,45 @@ class PostgresStartupIT {
     }
 
     private ConfigurableWebServerApplicationContext start(String schema) {
+        return start(schema, "latest");
+    }
+
+    @Test
+    void migratesExistingDeepSeekRowsWithoutChangingTheirCiphertext() {
+        // 在隔离的 V9 schema 写入旧结构，再启动最新应用执行真实 Flyway 升级。
+        String schema = "model_upgrade_it_" + UUID.randomUUID().toString().replace("-", "");
+        var account = UUID.randomUUID();
+        var space = UUID.randomUUID();
+        byte[] original = { 9, 3, 85, 12 };
+        try (var legacy = start(schema, "9")) {
+            var jdbc = legacy.getBean(JdbcClient.class);
+            jdbc.sql("""
+                    INSERT INTO app_user(id, email, normalized_email, password_hash)
+                    VALUES (:id, 'legacy@example.test', 'legacy@example.test', 'fixture')
+                    """).param("id", account).update();
+            jdbc.sql("INSERT INTO workspace(id, owner_user_id, name) VALUES (:id, :owner, '旧空间')")
+                    .param("id", space).param("owner", account).update();
+            jdbc.sql("INSERT INTO workspace_model_credential(workspace_id, encrypted_key) VALUES (:id, :ciphertext)")
+                    .param("id", space).param("ciphertext", original).update();
+        }
+        try (var upgraded = start(schema)) {
+            var jdbc = upgraded.getBean(JdbcClient.class);
+            var stored = jdbc.sql("""
+                    SELECT c.encrypted_key FROM workspace_model_credential c
+                    JOIN workspace_model_selection s ON s.workspace_id=c.workspace_id AND s.provider=c.provider
+                    WHERE c.workspace_id=:id AND c.provider='deepseek' AND c.model IS NULL
+                    """).param("id", space).query((row, index) -> row.getBytes(1)).single();
+            assertThat(stored).containsExactly(original);
+        }
+    }
+
+    private ConfigurableWebServerApplicationContext start(String schema, String target) {
         return (ConfigurableWebServerApplicationContext) new SpringApplicationBuilder(KnowviaApplication.class)
                 .web(WebApplicationType.SERVLET)
                 .profiles("local")
                 .run("--server.port=0", "--spring.flyway.schemas=" + schema,
-                        "--spring.datasource.hikari.schema=" + schema,
-                        "--knowvia.web-content.worker-enabled=false");
+                        "--spring.datasource.hikari.schema=" + schema, "--spring.flyway.target=" + target,
+                        "--knowvia.web-content.worker-enabled=false", "--knowvia.reading-assistance.worker-enabled=false");
     }
 
     private void assertDatabaseAndHealth(ConfigurableWebServerApplicationContext context, String schema) throws Exception {
@@ -49,29 +82,34 @@ class PostgresStartupIT {
                 .list();
         assertThat(tables).contains("app_user", "workspace", "email_verification_token", "spring_session",
                 "spring_session_attributes", "flyway_schema_history", "folder", "tag", "resource", "resource_folder", "resource_tag",
-                "web_content", "reading_assistance", "workspace_model_credential");
+                "web_content", "reading_assistance", "workspace_model_credential", "workspace_model_selection");
         // 新旧数据库均按版本迁移，重复启动不会重建正文表。
-        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9') and success")
+        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10') and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(9);
+        assertThat(migrations).isEqualTo(10);
         var description = jdbc.sql("""
                 SELECT col_description(to_regclass(:table), a.attnum)
                 FROM pg_attribute a WHERE a.attrelid = to_regclass(:table) AND a.attname = 'organization_status'
                 """)
                 .param("table", schema + ".resource").query(String.class).single();
         assertThat(description).contains("待整理", "已整理");
-        var readingComments = jdbc.sql("""
+        var undocumentedReadingColumns = jdbc.sql("""
                 SELECT count(*) FROM pg_attribute a
                 WHERE a.attrelid = to_regclass(:table) AND a.attnum > 0 AND NOT a.attisdropped
-                    AND col_description(a.attrelid, a.attnum) IS NOT NULL
+                    AND col_description(a.attrelid, a.attnum) IS NULL
                 """).param("table", schema + ".reading_assistance").query(Long.class).single();
-        assertThat(readingComments).isEqualTo(11);
+        assertThat(undocumentedReadingColumns).isZero();
         var credentialComment = jdbc.sql("""
                 SELECT col_description(to_regclass(:table), attnum)
                 FROM pg_attribute WHERE attrelid=to_regclass(:table) AND attname='encrypted_key'
                 """).param("table", schema + ".workspace_model_credential").query(String.class).single();
         assertThat(credentialComment).contains("密文", "空间");
+        var progressComment = jdbc.sql("""
+                SELECT col_description(to_regclass(:table), attnum)
+                FROM pg_attribute WHERE attrelid=to_regclass(:table) AND attname='retry_at'
+                """).param("table", schema + ".reading_assistance").query(String.class).single();
+        assertThat(progressComment).contains("重试时间");
 
         var uri = URI.create("http://127.0.0.1:" + context.getWebServer().getPort() + "/api/v1/health");
         var request = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(5)).GET().build();

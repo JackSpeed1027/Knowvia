@@ -1,6 +1,8 @@
 package com.knowvia.core.reading;
 
+import java.time.OffsetDateTime;
 import java.util.List;
+import java.util.Objects;
 import java.util.UUID;
 
 import com.knowvia.core.model.WorkspaceModels;
@@ -33,29 +35,39 @@ public class ReadingAssistanceService {
         if (version == null || !version.equals(expectedVersion)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "正文已变化或暂无可用正文");
         }
-        if (model.configured(workspace)) {
-            jobs.enqueue(workspace, resource, version, source.updatedAt());
+        var choice = model.choice(workspace);
+        if (choice != null) {
+            jobs.enqueue(workspace, resource, version, source.updatedAt(), choice);
         }
         return read(workspace, resource);
     }
 
     private View view(UUID workspace, UUID resource, String version) {
-        boolean configured = model.configured(workspace);
+        var choice = model.choice(workspace);
+        boolean configured = choice != null;
         var saved = jobs.find(workspace, resource).orElse(null);
         if (saved == null) {
-            return new View("not_started", configured, configured && version != null, null, null, null, version);
+            return new View("not_started", configured, configured && version != null, null, null, null, version, null);
         }
         boolean stale = !saved.version().equals(version);
         // 旧版把多种输出故障合并成一个错误。升级后让用户显式重试一次并重新计数。
-        boolean retryable = "failed".equals(saved.status()) &&
-                (saved.attempts() < 3 || "invalid_output".equals(saved.error()));
+        boolean switched = choice != null && saved.provider() != null &&
+                (!choice.provider().equals(saved.provider()) || !Objects.equals(choice.model(), saved.requestedModel()));
+        var now = OffsetDateTime.now();
+        boolean coolingDown = saved.retryAt() != null && saved.retryAt().isAfter(now) && !switched;
+        boolean retryable = "failed".equals(saved.status()) && !coolingDown &&
+                (switched || saved.attempts() < 3 || "invalid_output".equals(saved.error()));
+        var progress = new Progress(saved.phase(), saved.provider(), saved.requestedModel(), saved.startedAt(),
+                saved.updatedAt(), stale ? null : saved.httpStatus(), coolingDown && !stale ? saved.retryAt() : null);
         return new View(stale ? "stale" : saved.status(), configured,
                 configured && version != null && (stale || retryable),
-                saved.result(), saved.model(), stale ? null : saved.error(), version);
+                saved.result(), saved.model(), stale ? null : saved.error(), version, progress);
     }
 
     public record Item(String text, int paragraph) {}
     public record Result(String summary, List<Item> points, List<Item> navigation, boolean partial) {}
     public record View(String status, boolean configured, boolean canGenerate, Result result, String model,
-                       String errorCode, String currentBodyVersion) {}
+                       String errorCode, String currentBodyVersion, Progress progress) {}
+    public record Progress(String phase, String provider, String requestedModel, OffsetDateTime startedAt,
+                           OffsetDateTime updatedAt, Integer httpStatus, OffsetDateTime retryAt) {}
 }

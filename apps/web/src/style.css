@@ -583,6 +583,23 @@ li {
   display: grid;
   gap: 12px;
 }
+.ai-run-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow-wrap: anywhere;
+}
+.ai-run-status span,
+.ai-run-status small {
+  color: var(--muted);
+}
+.ai-run-status small {
+  flex-basis: 100%;
+}
 .real-workspace-form fieldset {
   border: 1px solid var(--line);
   min-width: 0;
