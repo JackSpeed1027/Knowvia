@@ -46,7 +46,9 @@ public class ReadingAssistanceService {
             return new View("not_started", configured, configured && version != null, null, null, null, version);
         }
         boolean stale = !saved.version().equals(version);
-        boolean retryable = "failed".equals(saved.status()) && saved.attempts() < 3;
+        // 旧版把多种输出故障合并成一个错误。升级后让用户显式重试一次并重新计数。
+        boolean retryable = "failed".equals(saved.status()) &&
+                (saved.attempts() < 3 || "invalid_output".equals(saved.error()));
         return new View(stale ? "stale" : saved.status(), configured,
                 configured && version != null && (stale || retryable),
                 saved.result(), saved.model(), stale ? null : saved.error(), version);

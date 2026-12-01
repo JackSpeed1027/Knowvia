@@ -26,7 +26,9 @@ class OpenAiCompatibleChatModelTest {
                 payload.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
                 String content = payload.get().contains("空输出") ? " " : "{}";
                 var reply = json.createObjectNode().put("model", "actual-served-model");
-                reply.putArray("choices").addObject().putObject("message").put("content", content);
+                var choice = reply.putArray("choices").addObject();
+                if (payload.get().contains("额度用完")) choice.put("finish_reason", "length");
+                choice.putObject("message").put("content", content);
                 byte[] bytes = json.writeValueAsBytes(reply);
                 exchange.sendResponseHeaders(200, bytes.length);
                 exchange.getResponseBody().write(bytes);
@@ -41,11 +43,15 @@ class OpenAiCompatibleChatModelTest {
             assertThat(authorization.get()).isEqualTo("Bearer fixture-key");
             assertThat(json.readTree(payload.get()).path("response_format").path("type").asString()).isEqualTo("json_object");
             assertThatThrownBy(() -> local.generateJson("输出 JSON", "空输出"))
-                    .isInstanceOfSatisfying(ChatModel.Failure.class, failure -> assertThat(failure.code()).isEqualTo("invalid_output"));
+                    .isInstanceOfSatisfying(ChatModel.Failure.class, failure -> assertThat(failure.code()).isEqualTo("model_output_empty"));
             assertThat(authorization.get()).isNull();
             var request = json.readTree(payload.get());
             assertThat(request.path("model").asString()).isEqualTo("local-name");
             assertThat(request.has("response_format")).isFalse();
+            assertThat(request.has("thinking")).isFalse();
+            assertThatThrownBy(() -> local.generateJson("输出 JSON", "额度用完"))
+                    .isInstanceOfSatisfying(ChatModel.Failure.class,
+                            failure -> assertThat(failure.code()).isEqualTo("model_output_truncated"));
         } finally {
             cloudStyle.shutdown();
             local.shutdown();

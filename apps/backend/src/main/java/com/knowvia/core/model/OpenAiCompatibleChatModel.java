@@ -69,12 +69,13 @@ class OpenAiCompatibleChatModel implements ChatModel {
     @Override
     public Reply generateJson(String instructions, String content) throws Failure {
         if (!configured()) throw new Failure("not_configured");
-        return generate(endpoint, name, apiKey, jsonMode, instructions, content);
+        boolean officialDeepSeek = "https".equals(endpoint.getScheme()) && "api.deepseek.com".equalsIgnoreCase(endpoint.getHost());
+        return generate(endpoint, name, apiKey, jsonMode, officialDeepSeek, instructions, content);
     }
 
     /** 网页凭据使用服务端指定的供应商地址，浏览器提交内容不能改变密钥的发送目标。 */
     Reply generateDeepSeek(URI base, String model, String key, String instructions, String content) throws Failure {
-        return generate(base.resolve("chat/completions"), model, key, true, instructions, content);
+        return generate(base.resolve("chat/completions"), model, key, true, true, instructions, content);
     }
 
     void checkDeepSeek(URI base, String model, String key) throws Failure {
@@ -87,13 +88,16 @@ class OpenAiCompatibleChatModel implements ChatModel {
         throw new Failure("model_missing");
     }
 
-    private Reply generate(URI target, String model, String key, boolean structured, String instructions, String content)
+    private Reply generate(URI target, String model, String key, boolean structured, boolean deepSeek,
+                           String instructions, String content)
             throws Failure {
         var payload = json.createObjectNode();
         payload.put("model", model).put("max_tokens", maxOutputTokens);
         payload.set("messages", json.valueToTree(List.of(Map.of("role", "system", "content", instructions),
                 Map.of("role", "user", "content", content))));
         if (structured) payload.putObject("response_format").put("type", "json_object");
+        // 短 JSON 生成把输出额度留给最终答案。自定义兼容服务不发送 DeepSeek 专有参数。
+        if (deepSeek) payload.putObject("thinking").put("type", "disabled");
         if (maxOutputTokens <= 0 || timeout.isNegative() || timeout.isZero() || timeout.compareTo(Duration.ofSeconds(90)) > 0) {
             throw new Failure("not_configured");
         }
@@ -102,7 +106,8 @@ class OpenAiCompatibleChatModel implements ChatModel {
         var body = send(request.POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))), timeout);
         var choice = body.path("choices").path(0);
         String answer = choice.path("message").path("content").asString("");
-        if (answer.isBlank() || "length".equals(choice.path("finish_reason").asString(""))) throw new Failure("invalid_output");
+        if ("length".equals(choice.path("finish_reason").asString(""))) throw new Failure("model_output_truncated");
+        if (answer.isBlank()) throw new Failure("model_output_empty");
         return new Reply(answer, body.path("model").asString(model));
     }
 
@@ -124,7 +129,7 @@ class OpenAiCompatibleChatModel implements ChatModel {
         } catch (ExecutionException connectionFailure) {
             throw new Failure(connectionFailure.getCause() instanceof HttpTimeoutException ? "model_timeout" : "model_unavailable");
         } catch (JacksonException invalidJson) {
-            throw new Failure("invalid_output");
+            throw new Failure("model_response_format");
         } catch (InterruptedException interrupted) {
             pending.cancel(true);
             Thread.currentThread().interrupt();

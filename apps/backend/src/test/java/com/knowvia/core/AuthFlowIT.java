@@ -161,6 +161,14 @@ class AuthFlowIT {
         String resource = base + "/" + json.readTree(item.body()).path("resource").path("id").asString();
         String version = awaitContent(bob, resource, "ready").path("bodyVersion").asString();
         String endpoint = resource + "/reading-assistance";
+        // 复现旧版三次耗尽，确认升级后用户可以显式重试同一份资料。
+        jdbc.sql("""
+                INSERT INTO reading_assistance(workspace_id, resource_id, body_version, status, attempts, error_code)
+                VALUES (:workspace, :resource, :version, 'failed', 3, 'invalid_output')
+                """).param("workspace", UUID.fromString(bobWorkspace))
+                .param("resource", UUID.fromString(resource.substring(resource.lastIndexOf('/') + 1)))
+                .param("version", version).update();
+        assertThat(awaitReading(bob, endpoint, "failed").path("canGenerate").asBoolean()).isTrue();
         assertThat(bob.post(endpoint, json.createObjectNode().put("bodyVersion", version).toString(), true).statusCode()).isEqualTo(200);
         assertThat(awaitReading(bob, endpoint, "ready").path("model").asString()).isEqualTo("fixture-bob-model");
     }
@@ -182,12 +190,17 @@ class AuthFlowIT {
             server.createContext("/chat/completions", exchange -> {
                 try (exchange) {
                     boolean accepted = "Bearer fixture-beta".equals(exchange.getRequestHeaders().getFirst("Authorization"));
-                    exchange.getRequestBody().readAllBytes();
                     var output = new ObjectMapper();
+                    var request = output.readTree(exchange.getRequestBody());
                     var reply = output.createObjectNode().put("model", "fixture-bob-model");
-                    reply.putArray("choices").addObject().putObject("message").put("content", """
-                            {"summary":"当前空间模型返回的梗概。","points":[{"text":"原文提取","paragraph":1}],"navigation":[]}
-                            """);
+                    var choice = reply.putArray("choices").addObject();
+                    // 模拟默认思考耗尽输出与成功内容包含一条坏引用这两类真实接口形状。
+                    boolean compact = "disabled".equals(request.path("thinking").path("type").asString());
+                    choice.put("finish_reason", compact ? "stop" : "length");
+                    choice.putObject("message").put("content", compact ? """
+                            {"summary":"当前空间模型返回的梗概。","points":[{"text":"原文提取","paragraph":"1"},
+                             {"text":"越界引用","paragraph":999}],"navigation":[]}
+                            """ : "");
                     byte[] payload = output.writeValueAsBytes(reply);
                     exchange.sendResponseHeaders(accepted ? 200 : 401, payload.length);
                     exchange.getResponseBody().write(payload);

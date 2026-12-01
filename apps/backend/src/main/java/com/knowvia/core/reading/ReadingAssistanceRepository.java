@@ -41,11 +41,13 @@ class ReadingAssistanceRepository {
                 ON CONFLICT (resource_id) DO UPDATE SET
                     body_version=excluded.body_version, status='queued',
                     attempts=CASE WHEN reading_assistance.body_version=excluded.body_version
+                                  AND reading_assistance.error_code IS DISTINCT FROM 'invalid_output'
                                   THEN reading_assistance.attempts ELSE 0 END,
                     claim_id=NULL, lease_until=NULL, result=NULL, provider_model=NULL, error_code=NULL, updated_at=now()
                 WHERE reading_assistance.workspace_id=excluded.workspace_id AND
                     (reading_assistance.body_version<>excluded.body_version OR
-                     (reading_assistance.status='failed' AND reading_assistance.attempts<3))
+                     (reading_assistance.status='failed' AND
+                      (reading_assistance.attempts<3 OR reading_assistance.error_code='invalid_output')))
                 """).param("space", workspace).param("resource", resource)
                 .param("version", version).param("extractedAt", extractedAt).update();
     }

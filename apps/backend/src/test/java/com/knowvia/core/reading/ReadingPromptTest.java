@@ -25,7 +25,21 @@ class ReadingPromptTest {
         assertThat(result.points().getFirst().paragraph()).isEqualTo(3);
         assertThat(result.navigation()).hasSize(1);
         assertThatThrownBy(() -> prompt.validate(reply.replace(":3", ":2"), input))
-                .isInstanceOfSatisfying(ChatModel.Failure.class, failure -> assertThat(failure.code()).isEqualTo("invalid_output"));
+                .isInstanceOfSatisfying(ChatModel.Failure.class,
+                        failure -> assertThat(failure.code()).isEqualTo("reading_references_missing"));
+    }
+
+    @Test
+    void retainsValidPointsWhenOtherReferencesOrNavigationAreInvalid() throws Exception {
+        // 坏引用不能获得跳转，合法的数字字符串仍命中原始段落。
+        var input = prompt.prepare("第一段\n\n第二段", true);
+        var result = prompt.validate("""
+                {"summary":"文章梗概","points":[{"text":"合法重点","paragraph":"2"},
+                 {"text":"越界重点","paragraph":20},{"text":"分数定位","paragraph":1.8}],
+                 "navigation":[{"text":"无效目录","paragraph":9}]}
+                """, input);
+        assertThat(result.points()).containsExactly(new ReadingAssistanceService.Item("合法重点", 2));
+        assertThat(result.navigation()).isEmpty();
     }
 
     @Test

@@ -9,6 +9,11 @@ const failureMessages: Record<string, string> = {
   model_unavailable: "暂时无法连接模型服务。",
   model_request: "模型服务未接受请求，请检查模型名称及协议配置。",
   invalid_output: "模型返回的内容或段落引用不符合要求。",
+  model_output_empty: "模型未返回可用的梗概，请重试。",
+  model_output_truncated: "模型输出在完成前已截断，请重试。",
+  model_response_format: "模型服务返回了无法读取的响应，请重试。",
+  reading_output_format: "模型未按要求生成梗概，请重试。",
+  reading_references_missing: "模型未提供可定位到正文的重点，请重试。",
   credential_unavailable: "暂时无法读取工作空间的 API 密钥，请检查服务器加密配置。",
   worker_interrupted: "生成多次中断，任务已结束。",
 };
