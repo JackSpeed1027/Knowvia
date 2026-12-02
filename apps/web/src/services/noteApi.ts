@@ -8,6 +8,11 @@ export type NoteExcerpt = {
   sourceTitle: string; sourceUrl: string; currentSource: boolean;
 };
 export type NoteDetail = { note: SavedNote; excerpts: NoteExcerpt[] };
+export type QuestionSource = { resourceId: string; turnId: string };
+export type QuestionNoteDraft = NoteFields & {
+  sourceTitle: string; citations: { paragraph: number; quote: string }[]; historicalSource: boolean;
+};
+const questionPath = ({ resourceId, turnId }: QuestionSource) => `/resources/${resourceId}/questions/${turnId}/note-draft`;
 type Capture = {
   id: string; noteId: string | null; newTitle: string;
   bodyVersion: string; paragraph: number; quote: string;
@@ -31,6 +36,9 @@ export function workspaceNoteApi(workspaceId: string) {
       `/notes/${id}/versions${before ? `?before=${before}` : ""}`),
     version: (id: string, version: number) => read<NoteFields>(`/notes/${id}/versions/${version}`),
     capture: (id: string, input: Capture) => write<string>(`/resources/${id}/note-excerpts`, "POST", input),
+    questionDraft: (source: QuestionSource) => read<QuestionNoteDraft>(questionPath(source)),
+    saveQuestionDraft: (source: QuestionSource, id: string, content: NoteFields) =>
+      write<SavedNote>(questionPath(source), "POST", { id, ...content }),
   };
 }
 

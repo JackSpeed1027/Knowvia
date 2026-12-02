@@ -88,6 +88,7 @@ export function libraryApi(workspaceId: string) {
     notes: workspaceNoteApi(workspaceId),
     questions: (resourceId: string, before?: string) =>
       run<QuestionHistory>(`/resources/${resourceId}/questions${before ? "?" + new URLSearchParams({ before }) : ""}`, "GET"),
+    question: (resourceId: string, id: string) => run<QuestionTurn>(`/resources/${resourceId}/questions/${id}`, "GET"),
     askQuestion: (resourceId: string, id: string, bodyVersion: string, question: string, selection: QuestionSelection | null) =>
       run<QuestionTurn>(`/resources/${resourceId}/questions`, "POST", { id, bodyVersion, question, selection }),
     retryQuestion: (resourceId: string, id: string) =>

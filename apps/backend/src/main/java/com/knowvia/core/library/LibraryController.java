@@ -129,6 +129,13 @@ class LibraryController {
         return questions.ask(workspaceId, resourceId, request);
     }
 
+    @GetMapping("/resources/{resourceId}/questions/{id}")
+    ResourceQuestions.Turn question(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,
+                                    @PathVariable UUID id, Authentication authentication) {
+        library.requireResource(workspaceId, authentication.getName(), resourceId);
+        return questions.get(workspaceId, resourceId, id);
+    }
+
     @PostMapping("/resources/{resourceId}/questions/{id}/retry")
     ResourceQuestions.Turn retryQuestion(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,
                                          @PathVariable UUID id, Authentication authentication) {

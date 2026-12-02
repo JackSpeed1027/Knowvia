@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.UUID;
 
 import com.knowvia.core.notes.WorkspaceNotes;
+import com.knowvia.core.reading.ResourceQuestions;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
@@ -15,10 +16,12 @@ import static com.knowvia.core.notes.WorkspaceNotes.*;
 class WorkspaceNoteController {
     private final LibraryService library;
     private final WorkspaceNotes notes;
+    private final ResourceQuestions questions;
 
-    WorkspaceNoteController(LibraryService library, WorkspaceNotes notes) {
+    WorkspaceNoteController(LibraryService library, WorkspaceNotes notes, ResourceQuestions questions) {
         this.library = library;
         this.notes = notes;
+        this.questions = questions;
     }
 
     @GetMapping("/notes")
@@ -62,5 +65,19 @@ class WorkspaceNoteController {
     UUID capture(@PathVariable UUID space, @PathVariable UUID resource, @RequestBody Capture input, Authentication auth) {
         var source = library.detail(space, auth.getName(), resource).resource();
         return notes.capture(space, resource, source.title(), source.url(), input);
+    }
+
+    @GetMapping("/resources/{resource}/questions/{turn}/note-draft")
+    QuestionDraft questionDraft(@PathVariable UUID space, @PathVariable UUID resource, @PathVariable UUID turn,
+                                Authentication auth) {
+        var source = library.detail(space, auth.getName(), resource).resource();
+        return notes.questionDraft(space, resource, source.title(), questions.get(space, resource, turn));
+    }
+
+    @PostMapping("/resources/{resource}/questions/{turn}/note-draft")
+    Note saveQuestionDraft(@PathVariable UUID space, @PathVariable UUID resource, @PathVariable UUID turn,
+                           @RequestBody Create input, Authentication auth) {
+        var source = library.detail(space, auth.getName(), resource).resource();
+        return notes.saveQuestionDraft(space, resource, source.title(), source.url(), questions.get(space, resource, turn), input);
     }
 }

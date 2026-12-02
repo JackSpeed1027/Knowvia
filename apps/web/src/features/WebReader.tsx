@@ -70,12 +70,13 @@ export function resourceDisplayTitle(resource: Resource, extracted?: string | nu
 }
 
 /** 只渲染服务端提取的纯文本。关闭资料详情时取消后续轮询。 */
-export function WebReader({ api, resource, classifications, onEdit, initialSource }: {
+export function WebReader({ api, resource, classifications, onEdit, initialSource, initialQuestionId }: {
   api: LibraryApi;
   resource: Resource;
   classifications: string[];
   onEdit?: () => void;
   initialSource?: { version: string; paragraph: number };
+  initialQuestionId?: string;
 }) {
   const resourceId = resource.id;
   const [content, setContent] = useState<WebContent>();
@@ -83,7 +84,7 @@ export function WebReader({ api, resource, classifications, onEdit, initialSourc
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [reading, setReading] = useState(Boolean(initialSource));
-  const [asking, setAsking] = useState(false);
+  const [asking, setAsking] = useState(Boolean(initialQuestionId));
   const [selection, setSelection] = useState<QuestionSelection | null>(null);
   const [draft, setDraft] = useState("");
   const [target, setTarget] = useState<number | null>(initialSource?.paragraph ?? null);
@@ -181,8 +182,9 @@ export function WebReader({ api, resource, classifications, onEdit, initialSourc
     }}>阅读当前版本</button>}{source}</div>
   </section>;
 
-  if (asking && readable && content.bodyVersion) {
-    return <ResourceQuestionPanel api={api} resourceId={resourceId} bodyVersion={content.bodyVersion} title={title}
+  if (asking && (initialQuestionId || (readable && content.bodyVersion))) {
+    return <ResourceQuestionPanel api={api} resourceId={resourceId} bodyVersion={readable ? content.bodyVersion ?? "" : ""} title={title}
+      focusedQuestionId={initialQuestionId}
       selection={selection} draft={draft} onDraft={setDraft} onClearSelection={() => setSelection(null)}
       onReturn={() => { setAsking(false); requestAnimationFrame(() => (reading ? readerTitle : overviewTitle).current?.focus()); }}
       onJump={openParagraph} />;

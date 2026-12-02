@@ -1,12 +1,18 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { AuthRequestError } from "../services/authApi";
-import type { NoteApi, NoteDetail, NoteFields, NoteSummary, SavedNote } from "../services/noteApi";
+import type { NoteApi, NoteDetail, NoteFields, NoteSummary, QuestionNoteDraft, QuestionSource, SavedNote } from "../services/noteApi";
 
 const MarkdownNoteEditor = lazy(() => import("./MarkdownNoteEditor"));
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
-export function WorkspaceNotes({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: string; noteId?: string }) {
+export function WorkspaceNotes({ api, workspaceId, noteId, questionResourceId, questionTurnId }: {
+  api: NoteApi; workspaceId: string; noteId?: string; questionResourceId?: string; questionTurnId?: string;
+}) {
+  if (questionResourceId && questionTurnId) {
+    return <QuestionDraft key={`${workspaceId}.${questionResourceId}.${questionTurnId}`} api={api} workspaceId={workspaceId}
+      resourceId={questionResourceId} turnId={questionTurnId} />;
+  }
   if (noteId) return <NoteEditor key={noteId} api={api} workspaceId={workspaceId} noteId={noteId} />;
   return <NoteList api={api} />;
 }
@@ -42,6 +48,31 @@ function NoteList({ api }: { api: NoteApi }) {
 type Draft = NoteFields & { version: number };
 const emptyDraft: Draft = { title: "", markdown: "", version: 0 };
 
+/** 先载入已核验的问答引用，再挂载共享编辑器，防止延迟响应覆盖编辑。 */
+function QuestionDraft({ api, workspaceId, resourceId, turnId }: QuestionSource & { api: NoteApi; workspaceId: string }) {
+  const [template, setTemplate] = useState<QuestionNoteDraft>();
+  const [error, setError] = useState(false);
+  const [reload, setReload] = useState(0);
+  const returnLink = `#/question/${resourceId}/${turnId}`;
+  useEffect(() => {
+    let active = true;
+    api.questionDraft({ resourceId, turnId })
+      .then((loaded) => { if (active) setTemplate(loaded); })
+      .catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [api, resourceId, turnId, reload]);
+
+  if (template) return <NoteEditor api={api} workspaceId={workspaceId} noteId="new"
+    question={{ source: { resourceId, turnId }, template, returnLink }} />;
+  return <section className="notes-workspace">
+    <a href={returnLink}>返回原问答</a>
+    {error ? <p role="alert">无法读取问答草稿。 <button type="button" onClick={() => {
+      setError(false);
+      setReload((value) => value + 1);
+    }}>重试</button></p> : <p role="status">正在准备笔记草稿…</p>}
+  </section>;
+}
+
 function sameText(a: NoteFields, b: NoteFields) {
   return a.title === b.title && a.markdown === b.markdown;
 }
@@ -57,11 +88,16 @@ function readDraft(key: string): Draft | null {
 }
 
 /** 草稿留在当前标签页。服务器版本冲突时保留草稿，并显示最新正式内容。 */
-function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: string; noteId: string }) {
+function NoteEditor({ api, workspaceId, noteId, question }: {
+  api: NoteApi; workspaceId: string; noteId: string;
+  question?: { source: QuestionSource; template: QuestionNoteDraft; returnLink: string };
+}) {
   const creating = noteId === "new";
-  const storageKey = `knowvia.note.draft.${workspaceId}.${noteId}`;
+  const draftKey = question ? `question.${question.source.resourceId}.${question.source.turnId}` : noteId;
+  const storageKey = `knowvia.note.draft.${workspaceId}.${draftKey}`;
+  const templateDraft = question ? { title: question.template.title, markdown: question.template.markdown, version: 0 } : emptyDraft;
   const [detail, setDetail] = useState<NoteDetail>();
-  const [draft, setDraft] = useState<Draft>(() => readDraft(storageKey) ?? emptyDraft);
+  const [draft, setDraft] = useState<Draft>(() => readDraft(storageKey) ?? templateDraft);
   const [conflict, setConflict] = useState<SavedNote>();
   const [preview, setPreview] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -72,7 +108,7 @@ function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: s
   const writing = useRef(false);
   const newId = useRef<string>(crypto.randomUUID());
   const copyId = useRef<string | null>(null);
-  const dirty = !sameText(draft, detail?.note ?? emptyDraft);
+  const dirty = !sameText(draft, detail?.note ?? templateDraft);
 
   useEffect(() => {
     if (creating) return;
@@ -89,7 +125,7 @@ function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: s
     return () => { active = false; };
   }, [api, creating, noteId, reload, storageKey]);
 
-  function change(next: Draft, baseline = detail?.note ?? emptyDraft) {
+  function change(next: Draft, baseline = detail?.note ?? templateDraft) {
     setDraft(next);
     setMessage("");
     // 同步更新草稿，直接跳去阅读器或刷新也能恢复。
@@ -109,11 +145,29 @@ function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: s
     try {
       if (copy) copyId.current ??= crypto.randomUUID();
       const fields = { title: draft.title.trim(), markdown: draft.markdown };
-      const note = creating || copy
+      const requestKey = `${storageKey}.request`;
+      if (question) {
+        // 请求超时后返回或刷新时，继续使用同一 ID，避免重复创建正式笔记。
+        try {
+          newId.current = sessionStorage.getItem(requestKey) ?? newId.current;
+          sessionStorage.setItem(requestKey, newId.current);
+        } catch { /* 仍可在当前编辑器重试。 */ }
+      }
+      const note = question ? await api.saveQuestionDraft(question.source, newId.current, fields)
+        : creating || copy
         ? await api.create(copy ? copyId.current! : newId.current, fields)
         : await api.save(noteId, fields, draft.version);
       if (creating || copy) {
         if (creating) change(note, note);
+        if (question) {
+          try {
+            // 超时的上一次提交可能已经生效。保留重试前追加的编辑，留待用户确认下一次保存。
+            if (!sameText(fields, note)) {
+              sessionStorage.setItem(`knowvia.note.draft.${workspaceId}.${note.id}`, JSON.stringify({ ...fields, version: note.version }));
+            }
+            sessionStorage.removeItem(requestKey);
+          } catch { /* 正式笔记已保存。 */ }
+        }
         location.hash = `/notes/${note.id}`;
         return;
       }
@@ -151,7 +205,8 @@ function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: s
   }
 
   return <section className="notes-workspace" aria-label="笔记编辑">
-    <nav aria-label="笔记位置"><a href="#/notes">全部笔记</a> <span className="resource-meta"> / {creating ? "新建" : detail?.note.title}</span></nav>
+    <nav aria-label="笔记位置">{question ? <a href={question.returnLink}>返回原问答</a> : <a href="#/notes">全部笔记</a>}
+      <span className="resource-meta"> / {question ? "问答笔记草稿" : creating ? "新建" : detail?.note.title}</span></nav>
     <div className="note-editor-layout">
       <form className="note-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label htmlFor="note-title">标题</label>
@@ -171,10 +226,10 @@ function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: s
           </Suspense>
         </div>
         <div className="bar">
-          <button type="submit" className="primary" disabled={busy || !draft.title.trim() || !dirty || Boolean(conflict)}>
+          <button type="submit" className="primary" disabled={busy || !draft.title.trim() || (!dirty && !question) || Boolean(conflict)}>
             {busy ? "正在保存…" : "保存笔记"}
           </button>
-          <span className="resource-meta" role="status">{message || (dirty ? "草稿有未保存的修改" : detail ? `已保存 · 版本 ${detail.note.version}` : "")}</span>
+          <span className="resource-meta" role="status">{message || (dirty ? "草稿有未保存的修改" : question ? "尚未保存为正式笔记" : detail ? `已保存 · 版本 ${detail.note.version}` : "")}</span>
         </div>
         {error && <p role="alert">{error}</p>}
         {conflict && <section className="note-conflict" aria-label="版本冲突">
@@ -193,6 +248,15 @@ function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: s
           </div>
         </section>}
       </form>
+      {question && <aside className="note-side" aria-label="问答来源">
+        <h2>问答来源</h2>
+        <p>{question.template.sourceTitle}</p>
+        {question.template.historicalSource && <p className="resource-meta">原问答使用的正文版本已更新或暂不可用，保存时仍会附上原引文。</p>}
+        {question.template.citations.map(({ paragraph, quote }) => <article key={`${paragraph}-${quote}`} className="note-excerpt">
+          <blockquote>{quote}</blockquote>
+          <p className="resource-meta">第 {paragraph} 段</p>
+        </article>)}
+      </aside>}
       {detail && <aside className="note-side" aria-label="原文摘录和版本">
         <h2>原文摘录</h2>
         {detail.excerpts.length === 0 && <p className="resource-meta">从网页阅读器保存的摘录会出现在这里。</p>}

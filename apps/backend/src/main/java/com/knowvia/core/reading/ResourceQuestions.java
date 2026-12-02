@@ -30,6 +30,11 @@ public class ResourceQuestions {
         return new History(turns, rows.size() > 20 ? turns.getLast().id() : null, models.choice(workspace) != null);
     }
 
+    /** 单条读取仍限定已授权空间及资料，可用于历史深链。 */
+    public Turn get(UUID workspace, UUID resource, UUID id) {
+        return questions.find(workspace, resource, id).orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND));
+    }
+
     public Turn ask(UUID workspace, UUID resource, Request request) {
         if (request.id() == null || request.question() == null || request.question().isBlank() || request.question().length() > 600) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请填写不超过 600 字的问题");

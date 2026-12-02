@@ -142,6 +142,7 @@ Knowvia/
 - **PromptTemplate / QuickCommand** — 可复用生成模板与上下文指令。
 - **Conversation / Message** — 持久化 Agent 对话历史。
   正式网页的单篇问答先用 `resource_question` 保存问题、正文版本、可选段落上下文、后台任务与核验后的答案。资料版本不一致时不提交旧正文，只展示历史引文。通用模型边界及 PostgreSQL 租约机制沿用阅读辅助。
+  从已完成问答读取笔记草稿时复用已保存的回答。显式保存将正式笔记、首个版本和已核验的引文写入同一事务，引文沿用问答的正文版本。同一草稿请求重复提交时返回已创建的笔记。
 - **MemoryRecord** — 用户偏好、上下文或精选记忆。避免把整个资料库写入提示记忆。
 - **AgentTask / TaskStep / Checkpoint** — 持久化长任务、步骤与可恢复状态。
 - **TaskInstructionUpdate** — 追加指令、收到或应用状态和应用步骤引用。

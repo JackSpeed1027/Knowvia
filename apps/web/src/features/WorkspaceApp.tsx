@@ -179,10 +179,14 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
           }}>重试</button></p>}
           {page === "settings" ? <ModelSettings onExpired={onSignedOut} />
             : page === "notes" ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
-              <WorkspaceNotes api={api.notes} workspaceId={session.workspace.id} noteId={folderId} />
+              <WorkspaceNotes api={api.notes} workspaceId={session.workspace.id} noteId={folderId}
+                questionResourceId={folderId === "from-question" ? sourceVersion : undefined}
+                questionTurnId={folderId === "from-question" ? sourceParagraph : undefined} />
             </Suspense>
             : page === "source" ? <NoteSource key={path} api={api} resourceId={folderId ?? ""} version={sourceVersion ?? ""}
-              paragraph={Number(sourceParagraph)} noteId={sourceNoteId} /> : showResources ? (
+              paragraph={Number(sourceParagraph)} noteId={sourceNoteId} />
+            : page === "question" ? <NoteSource key={path} api={api} resourceId={folderId ?? ""} questionId={sourceVersion} />
+            : showResources ? (
             <WorkspaceResources key={path} api={api} view={page === "inbox" ? "inbox" : "resources"}
               folderId={page === "folders" ? folderId : undefined}
               initialTagId={page === "resources" ? folderId : undefined} folders={folders} tags={tags} revision={revision}

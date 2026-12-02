@@ -1,10 +1,12 @@
 package com.knowvia.core.notes;
 
+import java.nio.charset.StandardCharsets;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
 import com.knowvia.core.webcontent.WebContentService;
+import com.knowvia.core.reading.ResourceQuestions;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -44,6 +46,61 @@ public class WorkspaceNotes {
         return inserted.get();
     }
 
+    public QuestionDraft questionDraft(UUID space, UUID resource, String sourceTitle, ResourceQuestions.Turn turn) {
+        var answer = completedAnswer(turn);
+        var source = content.read(space, resource);
+        var markdown = new StringBuilder("## 问题\n\n").append(turn.question())
+                .append("\n\n## 回答\n\n").append(answer.text());
+        if (!answer.citations().isEmpty()) {
+            markdown.append("\n\n## 原文依据");
+            for (var citation : answer.citations()) {
+                markdown.append("\n\n第 ").append(citation.paragraph()).append(" 段\n\n> ")
+                        .append(citation.quote().replace("\n", "\n> "));
+            }
+        }
+        String question = turn.question().strip().replaceAll("\\s+", " ");
+        int end = Math.min(160, question.length());
+        if (end < question.length() && Character.isHighSurrogate(question.charAt(end - 1))) end--;
+        return new QuestionDraft(question.substring(0, end), markdown.toString(), displayTitle(sourceTitle, source),
+                answer.citations(), !turn.bodyVersion().equals(source.bodyVersion()));
+    }
+
+    @Transactional
+    public Note saveQuestionDraft(UUID space, UUID resource, String sourceTitle, String url,
+                                  ResourceQuestions.Turn turn, Create input) {
+        if (input.id() == null) throw invalid();
+        var answer = completedAnswer(turn);
+        // 同一草稿重复提交命中同一笔记，但不同资料、问答或草稿使用独立标识。
+        UUID noteId = derivedId("question-note:" + resource + ":" + turn.id() + ":" + input.id());
+        var inserted = notes.create(space, noteId, title(input.title()), markdown(input.markdown()));
+        if (inserted.isEmpty()) return note(space, noteId);
+        var saved = inserted.get();
+        notes.snapshot(space, saved);
+        if (answer.citations().isEmpty()) return saved;
+        String capturedTitle = displayTitle(sourceTitle, content.read(space, resource));
+        // 只持久化服务端已核验的引文。它们保留原正文版本，即使正文后来更新。
+        for (int index = 0; index < answer.citations().size(); index++) {
+            var citation = answer.citations().get(index);
+            var excerpt = new Excerpt(resource, derivedId("question-excerpt:" + noteId + ":" + index), turn.bodyVersion(),
+                    citation.paragraph(), citation.quote(), capturedTitle, url, false);
+            if (!notes.append(space, noteId, excerpt)) throw conflict();
+        }
+        return note(space, noteId);
+    }
+
+    private static ResourceQuestions.Answer completedAnswer(ResourceQuestions.Turn turn) {
+        if (!"ready".equals(turn.status()) || turn.answer() == null) throw conflict();
+        return turn.answer();
+    }
+
+    private static UUID derivedId(String value) {
+        return UUID.nameUUIDFromBytes(value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String displayTitle(String title, WebContentService.Content source) {
+        return title.startsWith("http") && source.title() != null ? source.title() : title;
+    }
+
     @Transactional
     public Note save(UUID space, UUID id, Edit input) {
         var edit = new Edit(input.version(), title(input.title()), markdown(input.markdown()));
@@ -80,7 +137,7 @@ public class WorkspaceNotes {
         // 新建目标笔记和首条摘录在同一个事务。重复 POST 返回已有目标。
         UUID target = input.noteId() == null ? create(space, input.id(), title(input.newTitle()), "").id()
                 : note(space, input.noteId()).id();
-        String sourceTitle = title.startsWith("http") && source.title() != null ? source.title() : title;
+        String sourceTitle = displayTitle(title, source);
         var excerpt = new Excerpt(resource, input.id(), input.bodyVersion(), input.paragraph(), input.quote(), sourceTitle, url, true);
         if (!notes.append(space, target, excerpt)) {
             UUID existing = notes.capturedNote(space, input.id(), resource).orElseThrow(WorkspaceNotes::conflict);
@@ -126,4 +183,6 @@ public class WorkspaceNotes {
     public record Excerpt(UUID resourceId, UUID id, String bodyVersion, int paragraph, String quote,
                           String sourceTitle, String sourceUrl, boolean currentSource) {}
     public record Capture(UUID id, UUID noteId, String newTitle, String bodyVersion, int paragraph, String quote) {}
+    public record QuestionDraft(String title, String markdown, String sourceTitle,
+                                List<ResourceQuestions.Citation> citations, boolean historicalSource) {}
 }

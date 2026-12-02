@@ -364,8 +364,12 @@ class AuthFlowIT {
         verifyOrganization(alice, own, resourceId, folder, otherFolder, bobResourceId);
         verifyWebContent(alice, own, resourceId, bobResourceId, jdbc);
         verifyReadingAssistance(alice, bob, own, resourceId, jdbc);
-        verifyResourceQuestion(alice, bob, own + "/resources/" + resourceId);
+        String questionNote = verifyResourceQuestion(alice, bob, own, resourceId);
         verifyWorkspaceNotes(alice, bob, own, resourceId, jdbc);
+        // 正文更新后，已保存的问答摘录保留原文及版本，避免跳错位置。
+        var historical = json.readTree(alice.get(questionNote).body()).path("excerpts").path(0);
+        assertThat(historical.path("currentSource").asBoolean()).isFalse();
+        assertThat(historical.path("quote").asString()).isEqualTo("第一段");
     }
 
     /** 验证真实 PostgreSQL 下摘录追加、过期编辑和来源版本变化。 */
@@ -405,7 +409,8 @@ class AuthFlowIT {
     }
 
     /** 开启真实后台任务，检查选段、引文、重发和跨账号授权。 */
-    private void verifyResourceQuestion(Client alice, Client bob, String resource) throws Exception {
+    private String verifyResourceQuestion(Client alice, Client bob, String own, String resourceId) throws Exception {
+        String resource = own + "/resources/" + resourceId;
         String endpoint = resource + "/questions";
         String version = awaitContent(alice, resource, "ready").path("bodyVersion").asString();
         assertThat(bob.get(endpoint).statusCode()).isEqualTo(404);
@@ -426,11 +431,44 @@ class AuthFlowIT {
                 assertThat(citations.size()).isEqualTo(1);
                 assertThat(citations.path(0).path("quote").asString()).isEqualTo("第一段");
                 assertThat(turn.path("selection").path("paragraph").asInt()).isEqualTo(1);
-                return;
+                return verifyQuestionNote(alice, bob, own, endpoint + "/" + turn.path("id").asString(), version);
             }
             Thread.sleep(100);
         }
         throw new AssertionError("未观察到单篇问答完成");
+    }
+
+    /** 草稿预览、显式保存和重试使用同一问答，引用始终取自数据库。 */
+    private String verifyQuestionNote(Client alice, Client bob, String own, String question, String version) throws Exception {
+        assertThat(alice.get(question).statusCode()).isEqualTo(200);
+        assertThat(bob.get(question).statusCode()).isEqualTo(404);
+        String draft = question + "/note-draft";
+        String notesBefore = alice.get(own + "/notes").body();
+        var previewResponse = alice.get(draft);
+        assertThat(previewResponse.statusCode()).isEqualTo(200);
+        var preview = json.readTree(previewResponse.body());
+        assertThat(preview.path("title").asString()).isEqualTo("第一段说明什么？");
+        assertThat(preview.path("markdown").asString()).contains("## 回答", "介绍处理过程", "> 第一段");
+        assertThat(preview.path("historicalSource").asBoolean()).isFalse();
+        assertThat(alice.get(own + "/notes").body()).isEqualTo(notesBefore);
+        assertThat(bob.get(draft).statusCode()).isEqualTo(404);
+        String input = json.createObjectNode().put("id", UUID.randomUUID().toString())
+                .put("title", "读后整理").put("markdown", "# 我的修改").toString();
+        assertThat(bob.post(draft, input, true).statusCode()).isEqualTo(404);
+        var saved = alice.post(draft, input, true);
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(alice.post(draft, input, true).body()).isEqualTo(saved.body());
+        String notePath = own + "/notes/" + json.readTree(saved.body()).path("id").asString();
+        var note = json.readTree(alice.get(notePath).body());
+        assertThat(note.path("note").path("markdown").asString()).isEqualTo("# 我的修改");
+        assertThat(json.readTree(alice.get(notePath + "/versions").body()).size()).isEqualTo(1);
+        assertThat(note.path("excerpts").size()).isEqualTo(1);
+        var excerpt = note.path("excerpts").path(0);
+        assertThat(excerpt.path("quote").asString()).isEqualTo("第一段");
+        assertThat(excerpt.path("paragraph").asInt()).isEqualTo(1);
+        assertThat(excerpt.path("bodyVersion").asString()).isEqualTo(version);
+        assertThat(excerpt.path("currentSource").asBoolean()).isTrue();
+        return notePath;
     }
 
     /** 核对实际 API 的权限、重复提交、失败重试、版本变化和数据库回读。 */

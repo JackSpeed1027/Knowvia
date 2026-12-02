@@ -4,7 +4,7 @@ import { type LibraryApi, type QuestionHistory, type QuestionSelection, type Que
 import { modelFailureMessages, modelProviderLabels } from "../services/modelFeedback";
 
 /** 单篇问题列表由服务端恢复。网络重发沿用相同请求 ID，避免重复调用模型。 */
-export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, selection, draft, onDraft,
+export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, selection, draft, onDraft, focusedQuestionId,
   onClearSelection, onReturn, onJump }: {
   api: LibraryApi;
   resourceId: string;
@@ -16,6 +16,7 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
   onClearSelection: () => void;
   onReturn: () => void;
   onJump: (paragraph: number) => void;
+  focusedQuestionId?: string;
 }) {
   const [history, setHistory] = useState<QuestionHistory>();
   const [older, setOlder] = useState<QuestionTurn[]>([]);
@@ -23,11 +24,14 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [focusedTurn, setFocusedTurn] = useState<QuestionTurn>();
   const submitted = useRef<{ signature: string; id: string } | null>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const focusedHeading = useRef<HTMLHeadingElement>(null);
+  const positioned = useRef(false);
   const acting = useRef(false);
 
-  useEffect(() => { composer.current?.focus(); }, []);
+  useEffect(() => { if (!focusedQuestionId) composer.current?.focus(); }, [focusedQuestionId]);
 
   useEffect(() => {
     let active = true;
@@ -48,7 +52,26 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
     return () => { active = false; clearTimeout(timeout); };
   }, [api, resourceId, refresh]);
 
-  const turns = [...(history?.turns ?? []), ...older.filter((item) => !history?.turns.some((turn) => turn.id === item.id))];
+  const listedFocus = history?.turns.some((turn) => turn.id === focusedQuestionId) ?? false;
+  useEffect(() => {
+    if (!focusedQuestionId || listedFocus) return;
+    // 历史深链可定位首屏之外的问答，无须逐页加载。
+    let active = true;
+    api.question(resourceId, focusedQuestionId)
+      .then(({ body }) => { if (active) setFocusedTurn(body); })
+      .catch(() => { if (active) setError("无法读取指定的问答。"); });
+    return () => { active = false; };
+  }, [api, resourceId, focusedQuestionId, listedFocus, refresh]);
+
+  const recent = history?.turns ?? [];
+  const turns = [...recent, ...older.filter((item) => !recent.some((turn) => turn.id === item.id))];
+  if (focusedTurn && !turns.some((turn) => turn.id === focusedTurn.id)) turns.unshift(focusedTurn);
+  const hasFocus = turns.some((turn) => turn.id === focusedQuestionId);
+  useEffect(() => {
+    if (!hasFocus || positioned.current) return;
+    focusedHeading.current?.focus();
+    positioned.current = true;
+  }, [hasFocus]);
   const hasPending = turns.some(pending);
   const next = olderCursor === undefined ? history?.nextCursor : olderCursor;
 
@@ -81,7 +104,7 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
   function ask(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const question = draft.trim();
-    if (!question || hasPending || !history?.configured) return;
+    if (!bodyVersion || !question || hasPending || !history?.configured) return;
     const signature = JSON.stringify([bodyVersion, question, selection]);
     if (submitted.current?.signature !== signature) submitted.current = { signature, id: crypto.randomUUID() };
     const id = submitted.current.id;
@@ -99,7 +122,7 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
       <button type="button" onClick={onReturn}>返回资料</button>
       <h2>就这篇资料提问</h2>
       <p className="resource-meta">{title}</p>
-      <form className="question-composer" onSubmit={ask}>
+      {bodyVersion ? <form className="question-composer" onSubmit={ask}>
         {selection && <div className="question-selection">
           <strong>第 {selection.paragraph} 段选文</strong>
           <blockquote>{selection.text}</blockquote>
@@ -116,7 +139,7 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
           </button>
           {history && !history.configured && <a href="#/settings">配置 AI 模型</a>}
         </div>
-      </form>
+      </form> : <p className="resource-meta">当前正文暂不可用，仍可查看已有问答。</p>}
       {error && <p role="alert">{error} <button type="button" onClick={() => {
         setError("");
         setRefresh((value) => value + 1);
@@ -130,7 +153,7 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
           const cooling = turn.retryAt !== null && Date.parse(turn.retryAt) > Date.now();
           return (
             <li className="question-turn" key={turn.id}>
-              <h4>{turn.question}</h4>
+              <h4 ref={turn.id === focusedQuestionId ? focusedHeading : undefined} tabIndex={-1}>{turn.question}</h4>
               <p className="resource-meta">{[modelProviderLabels[turn.provider] ?? turn.provider, turn.model].filter(Boolean).join(" · ")}</p>
               {turn.selection && <blockquote>第 {turn.selection.paragraph} 段选文 · {turn.selection.text}</blockquote>}
               {pending(turn) && <p role="status">{turn.status === "queued" ? "已排队" : "正在等待模型并核验引用"}。关闭详情后会继续处理。</p>}
@@ -151,6 +174,7 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
                     {current && <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button>}
                   </li>)}</ul>
                 </details>}
+                {turn.status === "ready" && <a className="note-action" href={`#/notes/from-question/${resourceId}/${turn.id}`}>整理为笔记</a>}
               </>}
             </li>
           );
