@@ -5,7 +5,8 @@ spring:
     scheduling:
       # 提取网页和调用模型可能同时阻塞，分别留出调度线程。
       pool:
-        size: 2
+        # 正文提取、阅读辅助与单篇问答各有独立的后台处理机会。
+        size: 3
   session:
     timeout: 2h
     jdbc:

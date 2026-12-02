@@ -1,6 +1,7 @@
 package com.knowvia.core.library;
 
 import com.knowvia.core.reading.ReadingAssistanceService;
+import com.knowvia.core.reading.ResourceQuestions;
 import com.knowvia.core.webcontent.WebContentService;
 import java.util.List;
 import java.util.UUID;
@@ -26,10 +27,12 @@ import static com.knowvia.core.library.LibraryModels.*;
 class LibraryController {
     private final LibraryService library;
     private final ReadingAssistanceService reading;
+    private final ResourceQuestions questions;
 
-    LibraryController(LibraryService library, ReadingAssistanceService reading) {
+    LibraryController(LibraryService library, ReadingAssistanceService reading, ResourceQuestions questions) {
         this.library = library;
         this.reading = reading;
+        this.questions = questions;
     }
 
     @GetMapping("/folders")
@@ -111,6 +114,27 @@ class LibraryController {
     }
 
     record ReadingRequest(String bodyVersion) {}
+
+    @GetMapping("/resources/{resourceId}/questions")
+    ResourceQuestions.History questions(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,
+                                        @RequestParam(required = false) UUID before, Authentication authentication) {
+        library.requireResource(workspaceId, authentication.getName(), resourceId);
+        return questions.history(workspaceId, resourceId, before);
+    }
+
+    @PostMapping("/resources/{resourceId}/questions")
+    ResourceQuestions.Turn ask(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,
+                               @RequestBody ResourceQuestions.Request request, Authentication authentication) {
+        library.requireResource(workspaceId, authentication.getName(), resourceId);
+        return questions.ask(workspaceId, resourceId, request);
+    }
+
+    @PostMapping("/resources/{resourceId}/questions/{id}/retry")
+    ResourceQuestions.Turn retryQuestion(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,
+                                         @PathVariable UUID id, Authentication authentication) {
+        library.requireResource(workspaceId, authentication.getName(), resourceId);
+        return questions.retry(workspaceId, resourceId, id);
+    }
 
     @PostMapping("/resources/{resourceId}/complete-organization")
     OrganizationResult complete(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,

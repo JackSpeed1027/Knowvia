@@ -141,6 +141,7 @@ Knowvia/
 - **KnowledgeRelation** — 资料或笔记间带类型、理由、证据和审查状态的关联。
 - **PromptTemplate / QuickCommand** — 可复用生成模板与上下文指令。
 - **Conversation / Message** — 持久化 Agent 对话历史。
+  正式网页的单篇问答先用 `resource_question` 保存问题、正文版本、可选段落上下文、后台任务与核验后的答案。资料版本不一致时不提交旧正文，只展示历史引文。通用模型边界及 PostgreSQL 租约机制沿用阅读辅助。
 - **MemoryRecord** — 用户偏好、上下文或精选记忆。避免把整个资料库写入提示记忆。
 - **AgentTask / TaskStep / Checkpoint** — 持久化长任务、步骤与可恢复状态。
 - **TaskInstructionUpdate** — 追加指令、收到或应用状态和应用步骤引用。

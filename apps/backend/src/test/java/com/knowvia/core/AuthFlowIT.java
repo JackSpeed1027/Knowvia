@@ -134,6 +134,7 @@ class AuthFlowIT {
                 .run("--server.port=0", "--spring.flyway.schemas=" + schema,
                         "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
                         "--knowvia.reading-assistance.poll-delay-ms=80", "--knowvia.model.deepseek-base-url=" + provider.base(),
+                        "--knowvia.resource-questions.poll-delay-ms=80",
                         "--knowvia.model.openai-base-url=" + provider.base() + "openai/",
                         "--knowvia.model.vault-master-key=", "--knowvia.model.vault-key-file=" + temporaryFiles.resolve("vault.key"));
     }
@@ -363,6 +364,36 @@ class AuthFlowIT {
         verifyOrganization(alice, own, resourceId, folder, otherFolder, bobResourceId);
         verifyWebContent(alice, own, resourceId, bobResourceId, jdbc);
         verifyReadingAssistance(alice, bob, own, resourceId, jdbc);
+        verifyResourceQuestion(alice, bob, own + "/resources/" + resourceId);
+    }
+
+    /** 开启真实后台任务，检查选段、引文、重发和跨账号授权。 */
+    private void verifyResourceQuestion(Client alice, Client bob, String resource) throws Exception {
+        String endpoint = resource + "/questions";
+        String version = awaitContent(alice, resource, "ready").path("bodyVersion").asString();
+        assertThat(bob.get(endpoint).statusCode()).isEqualTo(404);
+        var input = json.createObjectNode().put("id", UUID.randomUUID().toString())
+                .put("bodyVersion", version).put("question", "第一段说明什么？");
+        var selection = input.putObject("selection").put("paragraph", 2).put("text", "第一段");
+        assertThat(alice.post(endpoint, input.toString(), true).statusCode()).isEqualTo(400);
+        selection.put("paragraph", 1);
+        assertThat(bob.post(endpoint, input.toString(), true).statusCode()).isEqualTo(404);
+        assertThat(alice.post(endpoint, input.toString(), true).statusCode()).isEqualTo(200);
+        assertThat(alice.post(endpoint, input.toString(), true).statusCode()).isEqualTo(200);
+        for (int attempt = 0; attempt < 60; attempt++) {
+            var history = json.readTree(alice.get(endpoint).body()).path("turns");
+            assertThat(history.size()).isEqualTo(1);
+            var turn = history.path(0);
+            if ("ready".equals(turn.path("status").asString())) {
+                var citations = turn.path("answer").path("citations");
+                assertThat(citations.size()).isEqualTo(1);
+                assertThat(citations.path(0).path("quote").asString()).isEqualTo("第一段");
+                assertThat(turn.path("selection").path("paragraph").asInt()).isEqualTo(1);
+                return;
+            }
+            Thread.sleep(100);
+        }
+        throw new AssertionError("未观察到单篇问答完成");
     }
 
     /** 核对实际 API 的权限、重复提交、失败重试、版本变化和数据库回读。 */
@@ -477,6 +508,12 @@ class AuthFlowIT {
 
                 @Override
                 public Reply generateJson(String instructions, String content) throws Failure {
+                    if (instructions.contains("单篇资料的阅读助手")) {
+                        return new Reply("""
+                                {"answer":"介绍处理过程。","citations":[{"paragraph":1,"quote":"第一段"},
+                                 {"paragraph":2,"quote":"虚构引文"}]}
+                                """, "fixture-question-model");
+                    }
                     if (calls.getAndIncrement() == 0) throw new Failure("model_rate_limit");
                     return new Reply("""
                             {"summary":"网页讲解正文提取及持久化。","points":[{"text":"解析文字显示在详情中","paragraph":2}],

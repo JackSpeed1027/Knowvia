@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { workspaceError, type LibraryApi, type Resource, type WebContent } from "../services/libraryDebugApi";
+import { workspaceError, type LibraryApi, type QuestionSelection, type Resource, type WebContent } from "../services/libraryDebugApi";
 import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
+import { ResourceQuestionPanel } from "./ResourceQuestionPanel";
 
 const labels: Record<string, string> = {
   not_started: "尚未提取",
@@ -80,6 +81,9 @@ export function WebReader({ api, resource, classifications, onEdit }: {
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [reading, setReading] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [selection, setSelection] = useState<QuestionSelection | null>(null);
+  const [draft, setDraft] = useState("");
   const [target, setTarget] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now);
   const readerTitle = useRef<HTMLHeadingElement>(null);
@@ -144,12 +148,13 @@ export function WebReader({ api, resource, classifications, onEdit }: {
 
   // 从概览切到阅读后，等正文挂载再定位。焦点与滚动位置一起交给目标段落。
   useEffect(() => {
-    if (!reading || !readable) return;
+    if (!reading || !readable || asking) return;
     const element = target === null ? readerTitle.current : document.getElementById(`${paragraphId}-${target}`);
     element?.focus();
-  }, [paragraphId, readable, reading, target]);
+  }, [paragraphId, readable, reading, asking, target]);
 
   function openParagraph(number: number | null) {
+    setAsking(false);
     setTarget(number);
     setReading(true);
   }
@@ -159,13 +164,26 @@ export function WebReader({ api, resource, classifications, onEdit }: {
     requestAnimationFrame(() => overviewTitle.current?.focus());
   }
 
+  if (asking && readable && content.bodyVersion) {
+    return <ResourceQuestionPanel api={api} resourceId={resourceId} bodyVersion={content.bodyVersion} title={title}
+      selection={selection} draft={draft} onDraft={setDraft} onClearSelection={() => setSelection(null)}
+      onReturn={() => { setAsking(false); requestAnimationFrame(() => (reading ? readerTitle : overviewTitle).current?.focus()); }}
+      onJump={openParagraph} />;
+  }
+
+  function startQuestion(selected: QuestionSelection | null) {
+    setSelection(selected);
+    setAsking(true);
+  }
+
   if (reading && readable) {
     return (
       <section className="web-reader reading-view" aria-label="网页正文">
         <div className="bar"><button type="button" onClick={returnToOverview}>返回概览</button>{source}</div>
         <h2 ref={readerTitle} tabIndex={-1}>{title}</h2>
         <p className="resource-meta">{metadata}</p>
-        <SourceArticle body={content.body ?? ""} headings={content.headings ?? []} id={paragraphId} />
+        <SourceArticle body={content.body ?? ""} headings={content.headings ?? []} id={paragraphId}
+          onAsk={startQuestion} />
       </section>
     );
   }
@@ -177,6 +195,7 @@ export function WebReader({ api, resource, classifications, onEdit }: {
       {content?.sourceDescription && <p><strong>原站简介</strong> · {content.sourceDescription}</p>}
       <div className="bar resource-overview-actions">
         {readable && <button type="button" className="primary" onClick={() => openParagraph(null)}>阅读全文</button>}
+        {readable && <button type="button" onClick={() => startQuestion(selection)}>就这篇资料提问</button>}
         {source}
         <button type="button" onClick={onEdit}>编辑分类</button>
         {(status === "not_started" || status === "needs_refresh" || status === "failed" || content?.retryable) && (
@@ -210,18 +229,55 @@ export function WebReader({ api, resource, classifications, onEdit }: {
 }
 
 /** 与后端使用相同的分隔和编号，原始标题用真实的来源偏移定位。 */
-function SourceArticle({ body, headings, id }: { body: string; headings: WebContent["headings"]; id: string }) {
+function SourceArticle({ body, headings, id, onAsk }: {
+  body: string; headings: WebContent["headings"]; id: string; onAsk: (selection: QuestionSelection | null) => void;
+}) {
+  const article = useRef<HTMLElement>(null);
+  const [selection, setSelection] = useState<QuestionSelection | null>(null);
+  const [selectionHint, setSelectionHint] = useState("");
+  useEffect(() => {
+    function readSelection() {
+      const native = window.getSelection();
+      if (!native || native.isCollapsed || !native.rangeCount) return;
+      const range = native.getRangeAt(0);
+      const paragraph = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest<HTMLElement>("[data-source-paragraph]");
+      const start = paragraph(range.startContainer);
+      const end = paragraph(range.endContainer);
+      if (!start || !article.current?.contains(start)) return;
+      const text = range.toString().trim();
+      if (start !== end || text.length > 1000) {
+        setSelection(null);
+        setSelectionHint("请在同一段内选取不超过 1000 字的内容。");
+        return;
+      }
+      if (!text) return;
+      setSelection({ paragraph: Number(start.dataset.sourceParagraph), text });
+      setSelectionHint("");
+    }
+    document.addEventListener("selectionchange", readSelection);
+    return () => document.removeEventListener("selectionchange", readSelection);
+  }, []);
   const levels = new Map(headings.map(({ offset, level }) => [offset, level]));
   let offset = 0;
   const paragraphs = body.split("\n\n").map((text, index) => {
-    const paragraph = { text, anchor: `${id}-${index + 1}`, level: levels.get(offset) };
+    const paragraph = { text, number: index + 1, anchor: `${id}-${index + 1}`, level: levels.get(offset) };
     offset += text.length + 2;
     return paragraph;
   }).filter(({ text }) => text.trim());
   const outline = paragraphs.filter(({ level }) => level !== undefined);
 
   return (
-    <article className="web-reader-body">
+    <article className="web-reader-body" ref={article}>
+      <div className="question-reader-tools">
+        <div className="bar">
+          <button type="button" onClick={() => onAsk(null)}>就这篇资料提问</button>
+          {selection && <button type="button" className="primary" onClick={() => onAsk(selection)}>就选段提问</button>}
+          {selection && <button type="button" onClick={() => { window.getSelection()?.removeAllRanges(); setSelection(null); }}>清除选段</button>}
+        </div>
+        <small className="resource-meta">{selectionHint || (selection
+          ? `第 ${selection.paragraph} 段 · ${selection.text.slice(0, 42)}${selection.text.length > 42 ? "…" : ""}`
+          : "选中同一段内的文字，即可针对选段提问。")}</small>
+      </div>
       {outline.length > 0 && (
         <nav className="web-source-outline" aria-label="原文目录">
           <h3>原文目录</h3>
@@ -231,9 +287,9 @@ function SourceArticle({ body, headings, id }: { body: string; headings: WebCont
           ))}</ul>
         </nav>
       )}
-      {paragraphs.map(({ anchor, text, level }) => level === undefined
-        ? <p key={anchor} id={anchor} tabIndex={-1}>{text}</p>
-        : <p key={anchor} id={anchor} tabIndex={-1} className="web-source-heading"
+      {paragraphs.map(({ anchor, number, text, level }) => level === undefined
+        ? <p key={anchor} id={anchor} tabIndex={-1} data-source-paragraph={number}>{text}</p>
+        : <p key={anchor} id={anchor} tabIndex={-1} data-source-paragraph={number} className="web-source-heading"
           role="heading" aria-level={Math.min(6, level + 2)}>{text}</p>)}
     </article>
   );

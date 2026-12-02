@@ -47,6 +47,14 @@ export type WebContent = {
   headings: { offset: number; level: number }[];
 };
 export type ReadingItem = { text: string; paragraph: number };
+export type QuestionSelection = { paragraph: number; text: string };
+export type QuestionTurn = {
+  id: string; bodyVersion: string; question: string; selection: QuestionSelection | null;
+  provider: string; model: string; status: "queued" | "running" | "ready" | "failed";
+  answer: { text: string; citations: { paragraph: number; quote: string }[]; partial: boolean } | null;
+  errorCode: string | null; createdAt: string; updatedAt: string; retryAt: string | null; retryable: boolean;
+};
+export type QuestionHistory = { turns: QuestionTurn[]; nextCursor: string | null; configured: boolean };
 export type ReadingAssistance = {
   status: "not_started" | "queued" | "running" | "ready" | "failed" | "stale";
   configured: boolean;
@@ -76,6 +84,12 @@ export function libraryApi(workspaceId: string) {
   }
 
   return {
+    questions: (resourceId: string, before?: string) =>
+      run<QuestionHistory>(`/resources/${resourceId}/questions${before ? "?" + new URLSearchParams({ before }) : ""}`, "GET"),
+    askQuestion: (resourceId: string, id: string, bodyVersion: string, question: string, selection: QuestionSelection | null) =>
+      run<QuestionTurn>(`/resources/${resourceId}/questions`, "POST", { id, bodyVersion, question, selection }),
+    retryQuestion: (resourceId: string, id: string) =>
+      run<QuestionTurn>(`/resources/${resourceId}/questions/${id}/retry`, "POST"),
     folders: () => run<Folder[]>("/folders", "GET"),
     tags: () => run<Tag[]>("/tags", "GET"),
     resources: (view: "inbox" | "resources", cursor?: string, folderId?: string, tagId?: string) => {
