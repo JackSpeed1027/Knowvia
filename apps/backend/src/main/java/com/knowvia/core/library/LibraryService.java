@@ -205,7 +205,7 @@ class LibraryService {
                 before.version() == after.version() ? 0 : 1, repository.inboxCount(workspaceId));
     }
 
-    private void requireWorkspace(UUID workspaceId, String principal) {
+    void requireWorkspace(UUID workspaceId, String principal) {
         // 路径里的空间 ID 由调用方提供，必须用服务端会话身份核验。
         if (!repository.ownsWorkspace(workspaceId, principal)) throw missing();
     }

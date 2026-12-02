@@ -365,6 +365,43 @@ class AuthFlowIT {
         verifyWebContent(alice, own, resourceId, bobResourceId, jdbc);
         verifyReadingAssistance(alice, bob, own, resourceId, jdbc);
         verifyResourceQuestion(alice, bob, own + "/resources/" + resourceId);
+        verifyWorkspaceNotes(alice, bob, own, resourceId, jdbc);
+    }
+
+    /** 验证真实 PostgreSQL 下摘录追加、过期编辑和来源版本变化。 */
+    private void verifyWorkspaceNotes(Client alice, Client bob, String own, String resourceId, JdbcClient jdbc) throws Exception {
+        String source = own + "/resources/" + resourceId;
+        String version = awaitContent(alice, source, "ready").path("bodyVersion").asString();
+        var capture = json.createObjectNode().put("id", UUID.randomUUID().toString()).put("newTitle", "我的阅读笔记")
+                .put("bodyVersion", version).put("paragraph", 1).put("quote", "伪造选段");
+        assertThat(alice.post(source + "/note-excerpts", capture.toString(), true).statusCode()).isEqualTo(400);
+        capture.put("quote", "第一段");
+        assertThat(bob.post(source + "/note-excerpts", capture.toString(), true).statusCode()).isEqualTo(404);
+        var first = alice.post(source + "/note-excerpts", capture.toString(), true);
+        assertThat(first.statusCode()).isEqualTo(200);
+        String noteId = json.readTree(first.body()).asString();
+        assertThat(alice.post(source + "/note-excerpts", capture.toString(), true).body()).isEqualTo(first.body());
+        String note = own + "/notes/" + noteId;
+        assertThat(bob.get(note).statusCode()).isEqualTo(404);
+        var before = json.readTree(alice.get(note).body());
+        assertThat(before.path("excerpts").size()).isEqualTo(1);
+        assertThat(before.path("excerpts").path(0).path("currentSource").asBoolean()).isTrue();
+        var edit = json.createObjectNode().put("version", before.path("note").path("version").asLong())
+                .put("title", "我的阅读笔记").put("markdown", "# 我的解读");
+        capture.put("id", UUID.randomUUID().toString()).put("noteId", noteId).put("paragraph", 2).put("quote", "第二段");
+        assertThat(alice.post(source + "/note-excerpts", capture.toString(), true).statusCode()).isEqualTo(200);
+        assertThat(alice.patch(note, edit.toString()).statusCode()).isEqualTo(200);
+        assertThat(alice.patch(note, edit.put("markdown", "过期编辑").toString()).statusCode()).isEqualTo(409);
+        var saved = json.readTree(alice.get(note).body());
+        assertThat(saved.path("note").path("markdown").asString()).isEqualTo("# 我的解读");
+        assertThat(saved.path("excerpts").size()).isEqualTo(2);
+        assertThat(json.readTree(alice.get(note + "/versions").body()).size()).isEqualTo(2);
+        assertThat(json.readTree(alice.get(note + "/versions/1").body()).path("markdown").asString()).isEmpty();
+        jdbc.sql("UPDATE web_content SET body=body || :suffix WHERE resource_id=:resource")
+                .param("suffix", "正文变更").param("resource", UUID.fromString(resourceId)).update();
+        var outdated = json.readTree(alice.get(note).body()).path("excerpts").path(0);
+        assertThat(outdated.path("currentSource").asBoolean()).isFalse();
+        assertThat(outdated.path("quote").asString()).isEqualTo("第一段");
     }
 
     /** 开启真实后台任务，检查选段、引文、重发和跨账号授权。 */

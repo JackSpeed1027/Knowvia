@@ -83,12 +83,18 @@ class PostgresStartupIT {
                 .list();
         assertThat(tables).contains("app_user", "workspace", "email_verification_token", "spring_session",
                 "spring_session_attributes", "flyway_schema_history", "folder", "tag", "resource", "resource_folder", "resource_tag",
-                "web_content", "reading_assistance", "workspace_model_credential", "workspace_model_selection", "resource_question");
+                "web_content", "reading_assistance", "workspace_model_credential", "workspace_model_selection", "resource_question",
+                "workspace_note", "workspace_note_version", "workspace_note_excerpt");
         // 新旧数据库均按版本迁移，重复启动不会重建正文表。
-        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12') and success")
+        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13') and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(12);
+        assertThat(migrations).isEqualTo(13);
+        var excerptComment = jdbc.sql("""
+                SELECT col_description(to_regclass(:table), attnum)
+                FROM pg_attribute WHERE attrelid=to_regclass(:table) AND attname='body_version'
+                """).param("table", schema + ".workspace_note_excerpt").query(String.class).single();
+        assertThat(excerptComment).contains("正文指纹");
         var questionComment = jdbc.sql("""
                 SELECT col_description(to_regclass(:table), attnum)
                 FROM pg_attribute WHERE attrelid=to_regclass(:table) AND attname='body_version'

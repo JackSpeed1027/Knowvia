@@ -1,0 +1,37 @@
+import { request, writeRequest } from "./authApi";
+
+export type NoteFields = { title: string; markdown: string };
+export type NoteSummary = { id: string; title: string; version: number; updatedAt: string };
+export type SavedNote = NoteSummary & NoteFields;
+export type NoteExcerpt = {
+  id: string; resourceId: string; bodyVersion: string; paragraph: number; quote: string;
+  sourceTitle: string; sourceUrl: string; currentSource: boolean;
+};
+export type NoteDetail = { note: SavedNote; excerpts: NoteExcerpt[] };
+type Capture = {
+  id: string; noteId: string | null; newTitle: string;
+  bodyVersion: string; paragraph: number; quote: string;
+};
+
+/** 正式笔记使用会话和 CSRF。所有路径均限定到当前服务端工作空间。 */
+export function workspaceNoteApi(workspaceId: string) {
+  const base = `/workspaces/${workspaceId}`;
+  async function read<T>(path: string): Promise<T> {
+    return (await request(base + path)).json();
+  }
+  async function write<T>(path: string, method: "POST" | "PATCH", body: object): Promise<T> {
+    return (await writeRequest(base + path, method, body)).json();
+  }
+  return {
+    list: () => read<NoteSummary[]>("/notes"),
+    detail: (id: string) => read<NoteDetail>(`/notes/${id}`),
+    create: (id: string, content: NoteFields) => write<SavedNote>("/notes", "POST", { id, ...content }),
+    save: (id: string, content: NoteFields, version: number) => write<SavedNote>(`/notes/${id}`, "PATCH", { ...content, version }),
+    versions: (id: string, before?: number) => read<{ version: number; savedAt: string }[]>(
+      `/notes/${id}/versions${before ? `?before=${before}` : ""}`),
+    version: (id: string, version: number) => read<NoteFields>(`/notes/${id}/versions/${version}`),
+    capture: (id: string, input: Capture) => write<string>(`/resources/${id}/note-excerpts`, "POST", input),
+  };
+}
+
+export type NoteApi = ReturnType<typeof workspaceNoteApi>;

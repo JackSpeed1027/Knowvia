@@ -1,11 +1,15 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
-import { BookOpen, Folder, House, Inbox, Layers3, LibraryBig, PanelLeft, Settings, Tags } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+import { BookOpen, Folder, House, Inbox, Layers3, LibraryBig, NotebookPen, PanelLeft, Settings, Tags } from "lucide-react";
 import { Modal, Section } from "../components/shared";
 import { AuthDebug } from "./AuthDebug";
 import { AuthRequestError, logout, readSession, SESSION_CHANGE_KEY, type AuthSession } from "../services/authApi";
 import { libraryApi, workspaceError, type LibraryApi, type Folder as FolderRecord, type Tag } from "../services/libraryDebugApi";
 import { WorkspaceResources } from "./WorkspaceResources";
 import { ModelSettings } from "./ModelSettings";
+import { NoteSource } from "./NoteSource";
+
+// 笔记功能和编辑器分层加载，收藏与阅读入口不承担编辑器加载开销。
+const WorkspaceNotes = lazy(() => import("./WorkspaceNotes").then((module) => ({ default: module.WorkspaceNotes })));
 
 type SessionState = { kind: "loading" } | { kind: "guest" } | { kind: "error" }
   | { kind: "ready"; session: AuthSession };
@@ -76,6 +80,7 @@ const destinations = [
   ["resources", "全部资料", LibraryBig],
   ["folders", "我的专题", Folder],
   ["tags", "标签管理", Tags],
+  ["notes", "笔记", NotebookPen],
   ["settings", "设置", Settings],
 ] as const;
 
@@ -91,10 +96,10 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [signingOut, setSigningOut] = useState(false);
-  const [page, folderId] = path.split("/");
+  const [page, folderId, sourceVersion, sourceParagraph, sourceNoteId] = path.split("/");
   const folder = page === "folders" ? folders.find((entry) => entry.id === folderId) : undefined;
   const showResources = page === "inbox" || page === "resources" || Boolean(folderId && page === "folders");
-  const title = folder?.name ?? destinations.find(([id]) => id === page)?.[1] ?? "工作台";
+  const title = page === "source" ? "笔记来源" : folder?.name ?? destinations.find(([id]) => id === page)?.[1] ?? "工作台";
 
   useEffect(() => {
     let active = true;
@@ -163,7 +168,7 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
         <div className="content real-workspace">
           <header>
             <h1>{title}</h1>
-            {page !== "settings" &&
+            {page !== "settings" && page !== "notes" && page !== "source" &&
               <button type="button" className="primary" onClick={() => { setNotice(""); setImporting(true); }}>收藏网页</button>}
           </header>
           {notice && <p role="status">{notice}</p>}
@@ -172,7 +177,12 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
             setRevision((value) => value + 1);
             setCatalogRevision((value) => value + 1);
           }}>重试</button></p>}
-          {page === "settings" ? <ModelSettings onExpired={onSignedOut} /> : showResources ? (
+          {page === "settings" ? <ModelSettings onExpired={onSignedOut} />
+            : page === "notes" ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
+              <WorkspaceNotes api={api.notes} workspaceId={session.workspace.id} noteId={folderId} />
+            </Suspense>
+            : page === "source" ? <NoteSource key={path} api={api} resourceId={folderId ?? ""} version={sourceVersion ?? ""}
+              paragraph={Number(sourceParagraph)} noteId={sourceNoteId} /> : showResources ? (
             <WorkspaceResources key={path} api={api} view={page === "inbox" ? "inbox" : "resources"}
               folderId={page === "folders" ? folderId : undefined}
               initialTagId={page === "resources" ? folderId : undefined} folders={folders} tags={tags} revision={revision}

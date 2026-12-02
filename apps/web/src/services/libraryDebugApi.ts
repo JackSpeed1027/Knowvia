@@ -1,4 +1,5 @@
 import { AuthRequestError, request, writeRequest } from "./authApi";
+import { workspaceNoteApi } from "./noteApi";
 
 export type LibraryApi = ReturnType<typeof libraryApi>;
 
@@ -84,6 +85,7 @@ export function libraryApi(workspaceId: string) {
   }
 
   return {
+    notes: workspaceNoteApi(workspaceId),
     questions: (resourceId: string, before?: string) =>
       run<QuestionHistory>(`/resources/${resourceId}/questions${before ? "?" + new URLSearchParams({ before }) : ""}`, "GET"),
     askQuestion: (resourceId: string, id: string, bodyVersion: string, question: string, selection: QuestionSelection | null) =>

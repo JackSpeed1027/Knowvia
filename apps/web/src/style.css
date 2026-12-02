@@ -690,6 +690,120 @@ li {
 .question-answer {
   white-space: pre-wrap;
 }
+.notes-workspace {
+  max-width: 1100px;
+}
+.notes-workspace nav {
+  margin-block-end: 16px;
+}
+.note-action {
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.notes-workspace .bar,
+.excerpt-capture .bar {
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.note-list,
+.notes-workspace .note-versions {
+  list-style: none;
+  padding: 0;
+}
+.note-list li,
+.notes-workspace .note-versions li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-block-end: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.note-list time,
+.notes-workspace time {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+.note-editor-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(240px, 1fr);
+  gap: 20px;
+  align-items: start;
+}
+.notes-workspace .note-editor,
+.notes-workspace .note-side,
+.excerpt-capture {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 16px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.notes-workspace .note-editor {
+  display: grid;
+  gap: 10px;
+}
+.note-markdown {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  min-height: 260px;
+}
+.note-markdown.markdown-body {
+  padding: 12px;
+  overflow: auto;
+}
+.note-excerpt {
+  padding-block: 10px;
+  border-block-end: 1px solid var(--line);
+}
+.note-excerpt a {
+  display: inline-block;
+  margin-inline-end: 12px;
+}
+.note-excerpt blockquote,
+.excerpt-capture blockquote {
+  margin-inline: 0;
+  padding-inline-start: 10px;
+  border-inline-start: 2px solid var(--brand);
+  white-space: pre-wrap;
+}
+.note-conflict pre {
+  white-space: pre-wrap;
+}
+.excerpt-capture {
+  width: min(100%, 64ch);
+  margin-inline: auto;
+}
+.excerpt-capture .excerpt-target {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin: 0;
+}
+.excerpt-capture .excerpt-target input[type="radio"] {
+  flex: none;
+  width: 1rem;
+  height: 1rem;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--brand);
+}
+.excerpt-capture label:has(> input:not([type="radio"])),
+.excerpt-capture label:has(> select) {
+  display: grid;
+  gap: 6px;
+}
+@media (max-width: 780px) {
+  .note-editor-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 .question-citations ul {
   padding-inline-start: 1.4em;
 }

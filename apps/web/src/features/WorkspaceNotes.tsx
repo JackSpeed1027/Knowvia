@@ -1,0 +1,224 @@
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import Markdown from "react-markdown";
+import { AuthRequestError } from "../services/authApi";
+import type { NoteApi, NoteDetail, NoteFields, NoteSummary, SavedNote } from "../services/noteApi";
+
+const MarkdownNoteEditor = lazy(() => import("./MarkdownNoteEditor"));
+const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+
+export function WorkspaceNotes({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: string; noteId?: string }) {
+  if (noteId) return <NoteEditor key={noteId} api={api} workspaceId={workspaceId} noteId={noteId} />;
+  return <NoteList api={api} />;
+}
+
+function NoteList({ api }: { api: NoteApi }) {
+  const [notes, setNotes] = useState<NoteSummary[]>();
+  const [query, setQuery] = useState("");
+  const [error, setError] = useState(false);
+  const [reload, setReload] = useState(0);
+  useEffect(() => {
+    let active = true;
+    api.list().then((items) => { if (active) setNotes(items); }).catch(() => { if (active) setError(true); });
+    return () => { active = false; };
+  }, [api, reload]);
+  const filtered = notes?.filter((note) => note.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  return <section className="notes-workspace" aria-label="笔记列表">
+    <div className="bar">
+      <a className="note-action" href="#/notes/new">新建笔记</a>
+      {notes && notes.length > 0 && <label>搜索笔记 <input value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
+    </div>
+    {error && <p role="alert">暂时无法加载笔记。 <button type="button" onClick={() => { setError(false); setReload((value) => value + 1); }}>重试</button></p>}
+    {!notes && !error && <p role="status">正在读取笔记…</p>}
+    {filtered?.length === 0 && <p className="resource-meta">{query ? "没有匹配的笔记。" : "还没有笔记。可新建笔记，也可从网页阅读器保存摘录。"}</p>}
+    <ul className="note-list">
+      {filtered?.map((note) => <li key={note.id}>
+        <a href={`#/notes/${note.id}`}>{note.title}</a>
+        <time dateTime={note.updatedAt}>{date.format(new Date(note.updatedAt))}</time>
+      </li>)}
+    </ul>
+  </section>;
+}
+
+type Draft = NoteFields & { version: number };
+const emptyDraft: Draft = { title: "", markdown: "", version: 0 };
+
+function sameText(a: NoteFields, b: NoteFields) {
+  return a.title === b.title && a.markdown === b.markdown;
+}
+
+function readDraft(key: string): Draft | null {
+  try {
+    const draft = JSON.parse(sessionStorage.getItem(key) ?? "null");
+    return draft && typeof draft.title === "string" && typeof draft.markdown === "string" &&
+      Number.isInteger(draft.version) ? draft : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 草稿留在当前标签页。服务器版本冲突时保留草稿，并显示最新正式内容。 */
+function NoteEditor({ api, workspaceId, noteId }: { api: NoteApi; workspaceId: string; noteId: string }) {
+  const creating = noteId === "new";
+  const storageKey = `knowvia.note.draft.${workspaceId}.${noteId}`;
+  const [detail, setDetail] = useState<NoteDetail>();
+  const [draft, setDraft] = useState<Draft>(() => readDraft(storageKey) ?? emptyDraft);
+  const [conflict, setConflict] = useState<SavedNote>();
+  const [preview, setPreview] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [error, setError] = useState("");
+  const [reload, setReload] = useState(0);
+  const [versions, setVersions] = useState<{ version: number; savedAt: string }[] | null>(null);
+  const writing = useRef(false);
+  const newId = useRef<string>(crypto.randomUUID());
+  const copyId = useRef<string | null>(null);
+  const dirty = !sameText(draft, detail?.note ?? emptyDraft);
+
+  useEffect(() => {
+    if (creating) return;
+    let active = true;
+    api.detail(noteId).then((loaded) => {
+      if (!active) return;
+      setDetail(loaded);
+      const local = readDraft(storageKey);
+      if (local && !sameText(local, loaded.note)) {
+        setDraft(local);
+        if (local.version !== loaded.note.version) setConflict(loaded.note);
+      } else setDraft(loaded.note);
+    }).catch(() => { if (active) setError("无法读取这篇笔记。"); });
+    return () => { active = false; };
+  }, [api, creating, noteId, reload, storageKey]);
+
+  function change(next: Draft, baseline = detail?.note ?? emptyDraft) {
+    setDraft(next);
+    setMessage("");
+    // 同步更新草稿，直接跳去阅读器或刷新也能恢复。
+    try {
+      if (sameText(next, baseline)) sessionStorage.removeItem(storageKey);
+      else sessionStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // 存储不可用时仍可在当前编辑视图完成显式保存。
+    }
+  }
+
+  async function save(copy = false) {
+    if (writing.current || !draft.title.trim() || (!copy && conflict)) return;
+    writing.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      if (copy) copyId.current ??= crypto.randomUUID();
+      const fields = { title: draft.title.trim(), markdown: draft.markdown };
+      const note = creating || copy
+        ? await api.create(copy ? copyId.current! : newId.current, fields)
+        : await api.save(noteId, fields, draft.version);
+      if (creating || copy) {
+        if (creating) change(note, note);
+        location.hash = `/notes/${note.id}`;
+        return;
+      }
+      setDetail((current) => current && ({ ...current, note }));
+      change(note, note);
+      setVersions(null);
+      setMessage("笔记已保存。");
+    } catch (failure) {
+      if (!copy && !creating && failure instanceof AuthRequestError && failure.status === 409) {
+        const latest = await api.detail(noteId).catch(() => undefined);
+        if (latest) {
+          setConflict(latest.note);
+          setDetail(latest);
+        } else setError("已检测到版本冲突。草稿已保留，请刷新后查看最新正式版本。");
+      } else setError("笔记未保存，请重试。");
+    } finally {
+      writing.current = false;
+      setBusy(false);
+    }
+  }
+
+  if (!creating && !detail) return <section className="notes-workspace">
+    <a href="#/notes">返回笔记列表</a>
+    {error ? <p role="alert">{error} <button type="button" onClick={() => { setError(""); setReload((value) => value + 1); }}>重试</button></p>
+      : <p role="status">正在打开笔记…</p>}
+  </section>;
+
+  async function history(before?: number) {
+    try {
+      const older = await api.versions(noteId, before);
+      setVersions((previous) => before ? [...(previous ?? []), ...older] : older);
+    } catch {
+      setError("无法读取版本记录。");
+    }
+  }
+
+  return <section className="notes-workspace" aria-label="笔记编辑">
+    <nav aria-label="笔记位置"><a href="#/notes">全部笔记</a> <span className="resource-meta"> / {creating ? "新建" : detail?.note.title}</span></nav>
+    <div className="note-editor-layout">
+      <form className="note-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
+        <label htmlFor="note-title">标题</label>
+        <input id="note-title" value={draft.title} required maxLength={160} readOnly={busy}
+          onChange={(event) => change({ ...draft, title: event.target.value })} />
+        <div className="bar" aria-label="正文显示方式">
+          <button type="button" aria-pressed={!preview} onClick={() => setPreview(false)}>编辑 Markdown</button>
+          <button type="button" aria-pressed={preview} onClick={() => setPreview(true)}>预览</button>
+        </div>
+        {preview && <article className="note-markdown markdown-body"><Markdown skipHtml>{draft.markdown}</Markdown>
+          {!draft.markdown.trim() && <p className="resource-meta">还没有正文。</p>}</article>}
+        {/* 编辑器保持挂载，切换预览不会丢失 CodeMirror 的撤销记录。 */}
+        <div className="note-markdown" hidden={preview}>
+          <Suspense fallback={<p role="status">正在加载 Markdown 编辑器…</p>}>
+            <MarkdownNoteEditor value={draft.markdown} readOnly={busy}
+              onChange={(markdown) => change({ ...draft, markdown })} />
+          </Suspense>
+        </div>
+        <div className="bar">
+          <button type="submit" className="primary" disabled={busy || !draft.title.trim() || !dirty || Boolean(conflict)}>
+            {busy ? "正在保存…" : "保存笔记"}
+          </button>
+          <span className="resource-meta" role="status">{message || (dirty ? "草稿有未保存的修改" : detail ? `已保存 · 版本 ${detail.note.version}` : "")}</span>
+        </div>
+        {error && <p role="alert">{error}</p>}
+        {conflict && <section className="note-conflict" aria-label="版本冲突">
+          <h3>发现更新的正式版本</h3>
+          <p>你的修改仍在编辑区。可以对照最新版本，或将当前草稿另存为新笔记。</p>
+          <details open><summary>最新正式版本 {conflict.version}</summary>
+            <p><strong>{conflict.title}</strong></p><pre>{conflict.markdown}</pre>
+          </details>
+          <div className="bar">
+            <button type="button" disabled={busy || !draft.title.trim()} onClick={() => void save(true)}>将草稿另存为新笔记</button>
+            <button type="button" disabled={busy} onClick={() => {
+              if (!window.confirm("要以最新正式版本替换当前标签页的草稿吗？")) return;
+              change(conflict, conflict);
+              setConflict(undefined);
+            }}>使用最新版本</button>
+          </div>
+        </section>}
+      </form>
+      {detail && <aside className="note-side" aria-label="原文摘录和版本">
+        <h2>原文摘录</h2>
+        {detail.excerpts.length === 0 && <p className="resource-meta">从网页阅读器保存的摘录会出现在这里。</p>}
+        {detail.excerpts.map((excerpt) => <article key={excerpt.id} className="note-excerpt">
+          <blockquote>{excerpt.quote}</blockquote>
+          <p className="resource-meta">{excerpt.sourceTitle} · 第 {excerpt.paragraph} 段</p>
+          {excerpt.currentSource && <a href={`#/source/${excerpt.resourceId}/${excerpt.bodyVersion}/${excerpt.paragraph}/${noteId}`}>查看原文段落</a>}
+          {!excerpt.currentSource && <p className="resource-meta">来源正文已更新或暂不可用，保留捕获时的摘录。</p>}
+          <a href={excerpt.sourceUrl} target="_blank" rel="noreferrer">打开原网页</a>
+        </article>)}
+        <h2>版本记录</h2>
+        {versions === null ? <button type="button" onClick={() => void history()}>查看版本</button> : <ul className="note-versions">
+          {versions.map(({ version, savedAt }) => <li key={version}>
+            <button type="button" disabled={busy || version === detail.note.version || Boolean(conflict)} onClick={() => {
+              if (dirty && !window.confirm("要用这个历史版本替换当前草稿吗？正式笔记仍需手动保存。")) return;
+              setBusy(true);
+              void api.version(noteId, version).then((snapshot) => {
+                change({ ...snapshot, version: detail.note.version });
+                setPreview(false);
+              }).catch(() => setError("无法读取这个版本。")).finally(() => setBusy(false));
+            }}>版本 {version}{version === detail.note.version ? "（当前）" : " · 载入为草稿"}</button>
+            <time dateTime={savedAt}>{date.format(new Date(savedAt))}</time>
+          </li>)}
+          {versions.length > 0 && versions.length % 50 === 0 && <li><button type="button" onClick={() => void history(versions.at(-1)?.version)}>加载更早版本</button></li>}
+        </ul>}
+      </aside>}
+    </div>
+  </section>;
+}
