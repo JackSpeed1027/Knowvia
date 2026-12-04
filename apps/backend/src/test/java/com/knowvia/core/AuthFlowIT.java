@@ -5,6 +5,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -15,6 +16,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
+import java.util.stream.StreamSupport;
 import com.sun.net.httpserver.HttpServer;
 
 import org.junit.jupiter.api.Test;
@@ -26,6 +28,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.JsonNode;
 import com.knowvia.core.webcontent.WebPageFetcher;
 import com.knowvia.core.model.ChatModel;
 
@@ -370,6 +373,43 @@ class AuthFlowIT {
         var historical = json.readTree(alice.get(questionNote).body()).path("excerpts").path(0);
         assertThat(historical.path("currentSource").asBoolean()).isFalse();
         assertThat(historical.path("quote").asString()).isEqualTo("第一段");
+        verifyWorkspaceSearch(alice, bob, own, other, resourceId, questionNote);
+    }
+
+    /** 验证搜索读到最新正式笔记、网页正文片段和正确的空间边界。 */
+    private void verifyWorkspaceSearch(Client alice, Client bob, String own, String other,
+                                       String resourceId, String notePath) throws Exception {
+        String noteId = notePath.substring(notePath.lastIndexOf('/') + 1);
+        var initial = search(alice, own, "我的修改", "all");
+        assertThat(initial.size()).isEqualTo(1);
+        assertThat(initial.path(0).path("id").asString()).isEqualTo(noteId);
+        assertThat(initial.path(0).path("kind").asString()).isEqualTo("note");
+        var edit = json.createObjectNode().put("version", 1).put("title", "读后整理")
+                .put("markdown", "已确认的 Git_100% 笔记");
+        assertThat(alice.patch(notePath, edit.toString()).statusCode()).isEqualTo(200);
+        assertThat(search(alice, own, "我的修改", "note").size()).isZero();
+        var match = search(alice, own, "git_100%", "note");
+        assertThat(match.size()).isEqualTo(1);
+        assertThat(match.path(0).path("match").asString()).isEqualTo("Git_100%");
+        assertThat(search(alice, own, "git_100%", "resource").size()).isZero();
+        assertThat(search(alice, own, "gitX100%", "note").size()).isZero();
+        var web = search(alice, own, "第一段", "resource");
+        // 测试站的多个网页共享正文，按收藏 ID 核对所需的命中。
+        var webpage = StreamSupport.stream(web.spliterator(), false)
+                .filter(item -> resourceId.equals(item.path("id").asString())).findFirst().orElseThrow();
+        assertThat(webpage.path("match").asString()).isEqualTo("第一段");
+        assertThat(webpage.path("trailing").asString()).contains("网页正文");
+        assertThat(bob.get(own + "/search?q=git").statusCode()).isEqualTo(404);
+        assertThat(search(bob, other, "git_100%", "all").size()).isZero();
+        assertThat(alice.get(own + "/search?q=%20").statusCode()).isEqualTo(400);
+        assertThat(alice.get(own + "/search?q=git&type=unknown").statusCode()).isEqualTo(400);
+    }
+
+    private JsonNode search(Client client, String space, String keyword, String type) throws Exception {
+        var response = client.get(space + "/search?q=" + URLEncoder.encode(keyword, StandardCharsets.UTF_8)
+                + "&type=" + type);
+        assertThat(response.statusCode()).isEqualTo(200);
+        return json.readTree(response.body()).path("items");
     }
 
     /** 验证真实 PostgreSQL 下摘录追加、过期编辑和来源版本变化。 */

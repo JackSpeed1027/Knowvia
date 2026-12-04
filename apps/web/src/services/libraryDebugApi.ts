@@ -25,6 +25,12 @@ export type Resource = {
 export type Saved = { resource: Resource; reused: boolean };
 export type Classified = { resource: Resource; folderIds: string[]; tagIds: string[] };
 export type Result<T> = { operation: string; status: number; body: T };
+export type SearchKind = "resource" | "note";
+export type SearchFilter = "all" | SearchKind;
+export type SearchResults = {
+  items: { id: string; kind: SearchKind; title: string; leading: string; match: string; trailing: string }[];
+  hasMore: boolean;
+};
 export type ResourcePage = {
   items: Resource[];
   nextCursor: string | null;
@@ -86,6 +92,10 @@ export function libraryApi(workspaceId: string) {
 
   return {
     notes: workspaceNoteApi(workspaceId),
+    search: async (q: string, type: SearchFilter, signal: AbortSignal): Promise<SearchResults> => {
+      const params = new URLSearchParams({ q, type });
+      return (await request(`${base}/search?${params}`, { signal })).json();
+    },
     questions: (resourceId: string, before?: string) =>
       run<QuestionHistory>(`/resources/${resourceId}/questions${before ? "?" + new URLSearchParams({ before }) : ""}`, "GET"),
     question: (resourceId: string, id: string) => run<QuestionTurn>(`/resources/${resourceId}/questions/${id}`, "GET"),
