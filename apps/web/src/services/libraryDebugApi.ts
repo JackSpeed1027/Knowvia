@@ -62,6 +62,15 @@ export type QuestionTurn = {
   errorCode: string | null; createdAt: string; updatedAt: string; retryAt: string | null; retryable: boolean;
 };
 export type QuestionHistory = { turns: QuestionTurn[]; nextCursor: string | null; configured: boolean };
+type TopicSource = { resourceId: string; title: string; bodyVersion: string };
+export type TopicTurn = {
+  id: string; question: string; sources: TopicSource[]; provider: string; model: string;
+  status: QuestionTurn["status"]; errorCode: string | null; retryAt: string | null; retryable: boolean;
+  answer: { text: string; citations: { source: TopicSource; paragraph: number; quote: string }[];
+    partial: boolean; insufficient: boolean } | null;
+};
+export type TopicHistory = { turns: TopicTurn[]; nextCursor: string | null };
+export type TopicOptions = { items: { id: string; title: string }[]; configured: boolean; hasMore: boolean };
 export type ReadingAssistance = {
   status: "not_started" | "queued" | "running" | "ready" | "failed" | "stale";
   configured: boolean;
@@ -99,6 +108,13 @@ export function libraryApi(workspaceId: string) {
     questions: (resourceId: string, before?: string) =>
       run<QuestionHistory>(`/resources/${resourceId}/questions${before ? "?" + new URLSearchParams({ before }) : ""}`, "GET"),
     question: (resourceId: string, id: string) => run<QuestionTurn>(`/resources/${resourceId}/questions/${id}`, "GET"),
+    // 专题只发送用户选定的资料 ID。正文和专题归属由服务端检验。
+    topicSources: (folder: string) => run<TopicOptions>(`/folders/${folder}/questions/sources`, "GET"),
+    topicQuestions: (folder: string, before?: string) => run<TopicHistory>(
+      `/folders/${folder}/questions${before ? "?" + new URLSearchParams({ before }) : ""}`, "GET"),
+    askTopic: (folder: string, id: string, question: string, resourceIds: string[]) =>
+      run<TopicTurn>(`/folders/${folder}/questions`, "POST", { id, question, resourceIds }),
+    retryTopic: (folder: string, id: string) => run<TopicTurn>(`/folders/${folder}/questions/${id}/retry`, "POST"),
     askQuestion: (resourceId: string, id: string, bodyVersion: string, question: string, selection: QuestionSelection | null) =>
       run<QuestionTurn>(`/resources/${resourceId}/questions`, "POST", { id, bodyVersion, question, selection }),
     retryQuestion: (resourceId: string, id: string) =>

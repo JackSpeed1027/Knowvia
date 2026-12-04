@@ -137,7 +137,7 @@ class AuthFlowIT {
                 .run("--server.port=0", "--spring.flyway.schemas=" + schema,
                         "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
                         "--knowvia.reading-assistance.poll-delay-ms=80", "--knowvia.model.deepseek-base-url=" + provider.base(),
-                        "--knowvia.resource-questions.poll-delay-ms=80",
+                        "--knowvia.resource-questions.poll-delay-ms=80", "--knowvia.topic-questions.poll-delay-ms=80",
                         "--knowvia.model.openai-base-url=" + provider.base() + "openai/",
                         "--knowvia.model.vault-master-key=", "--knowvia.model.vault-key-file=" + temporaryFiles.resolve("vault.key"));
     }
@@ -374,6 +374,47 @@ class AuthFlowIT {
         assertThat(historical.path("currentSource").asBoolean()).isFalse();
         assertThat(historical.path("quote").asString()).isEqualTo("第一段");
         verifyWorkspaceSearch(alice, bob, own, other, resourceId, questionNote);
+        verifyTopicQuestion(alice, bob, own, folder, resourceId, bobResourceId);
+    }
+
+    /** 执行真正的后台任务，核对专题范围、重复提交和两个来源的证据。 */
+    private void verifyTopicQuestion(Client alice, Client bob, String own, String folder,
+                                     String first, String outside) throws Exception {
+        String endpoint = own + "/folders/" + folder + "/questions";
+        var created = alice.post(own + "/resources",
+                "{\"url\":\"https://example.test/extra-topic\",\"title\":\"比较资料\"}", true);
+        assertThat(created.statusCode()).isEqualTo(201);
+        String second = json.readTree(created.body()).path("resource").path("id").asString();
+        String source = own + "/resources/" + second;
+        awaitContent(alice, source, "ready");
+        var ask = json.createObjectNode().put("id", UUID.randomUUID().toString()).put("question", "对比两篇文章");
+        ask.putArray("resourceIds").add(first).add(outside);
+        assertThat(alice.post(endpoint, ask.toString(), true).statusCode()).isEqualTo(404);
+        assertThat(bob.get(endpoint).statusCode()).isEqualTo(404);
+        ask.putArray("resourceIds").add(first).add(second);
+        assertThat(alice.post(endpoint, ask.toString(), true).statusCode()).isEqualTo(404);
+        assertThat(alice.patch(source + "/classification",
+                "{\"version\":0,\"folderIds\":[\"%s\"]}".formatted(folder)).statusCode()).isEqualTo(200);
+        assertThat(json.readTree(alice.get(endpoint + "/sources").body()).path("items").size()).isGreaterThanOrEqualTo(2);
+        assertThat(alice.post(endpoint, ask.toString(), true).statusCode()).isEqualTo(200);
+        assertThat(alice.post(endpoint, ask.toString(), true).statusCode()).isEqualTo(200);
+        for (int attempt = 0; attempt < 60; attempt++) {
+            var turns = json.readTree(alice.get(endpoint).body()).path("turns");
+            assertThat(turns.size()).isEqualTo(1);
+            var turn = turns.path(0);
+            if ("ready".equals(turn.path("status").asString())) {
+                var citations = turn.path("answer").path("citations");
+                assertThat(citations.size()).isEqualTo(2);
+                assertThat(citations.path(0).path("source").path("resourceId").asString()).isEqualTo(first);
+                assertThat(citations.path(1).path("source").path("resourceId").asString()).isEqualTo(second);
+                assertThat(citations.path(1).path("source").path("bodyVersion").asString()).hasSize(64);
+                assertThat(turn.path("answer").path("insufficient").asBoolean()).isFalse();
+                return;
+            }
+            assertThat(turn.path("status").asString()).isIn("queued", "running");
+            Thread.sleep(100);
+        }
+        throw new AssertionError("未观察到专题问答完成");
     }
 
     /** 验证搜索读到最新正式笔记、网页正文片段和正确的空间边界。 */
@@ -623,6 +664,14 @@ class AuthFlowIT {
 
                 @Override
                 public Reply generateJson(String instructions, String content) throws Failure {
+                    if (instructions.contains("专题阅读助手")) {
+                        return new Reply("""
+                                {"answer":"两篇都介绍了提取过程。","citations":[
+                                  {"source":1,"paragraph":1,"quote":"第一段"},
+                                  {"source":2,"paragraph":2,"quote":"第二段"},
+                                  {"source":3,"paragraph":1,"quote":"第一段"}]}
+                                """, "fixture-topic-model");
+                    }
                     if (instructions.contains("单篇资料的阅读助手")) {
                         return new Reply("""
                                 {"answer":"介绍处理过程。","citations":[{"paragraph":1,"quote":"第一段"},

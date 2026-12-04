@@ -175,7 +175,7 @@ export function WebReader({ api, resource, classifications, onEdit, initialSourc
 
   if (sourceMismatch) return <section className="web-reader">
     <h2>{title}</h2>
-    <p role="status">来源正文已更新或暂不可用。摘录保存在笔记里。</p>
+    <p role="status">来源正文已更新或暂不可用。返回上一页可查看当时的原文引文。</p>
     <div className="bar">{readable && <button type="button" onClick={() => {
       setTarget(null);
       setAcceptCurrent(true);

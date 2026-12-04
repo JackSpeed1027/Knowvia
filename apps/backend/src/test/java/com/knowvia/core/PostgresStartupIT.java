@@ -70,7 +70,7 @@ class PostgresStartupIT {
                 .run("--server.port=0", "--spring.flyway.schemas=" + schema,
                         "--spring.datasource.hikari.schema=" + schema, "--spring.flyway.target=" + target,
                         "--knowvia.web-content.worker-enabled=false", "--knowvia.reading-assistance.worker-enabled=false",
-                        "--knowvia.resource-questions.worker-enabled=false");
+                        "--knowvia.resource-questions.worker-enabled=false", "--knowvia.topic-questions.worker-enabled=false");
     }
 
     private void assertDatabaseAndHealth(ConfigurableWebServerApplicationContext context, String schema) throws Exception {
@@ -84,12 +84,16 @@ class PostgresStartupIT {
         assertThat(tables).contains("app_user", "workspace", "email_verification_token", "spring_session",
                 "spring_session_attributes", "flyway_schema_history", "folder", "tag", "resource", "resource_folder", "resource_tag",
                 "web_content", "reading_assistance", "workspace_model_credential", "workspace_model_selection", "resource_question",
-                "workspace_note", "workspace_note_version", "workspace_note_excerpt");
+                "workspace_note", "workspace_note_version", "workspace_note_excerpt", "topic_question");
         // 新旧数据库均按版本迁移，重复启动不会重建正文表。
-        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13') and success")
+        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14') and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(13);
+        assertThat(migrations).isEqualTo(14);
+        assertThat(jdbc.sql("""
+                SELECT col_description('topic_question'::regclass, attnum)
+                FROM pg_attribute WHERE attrelid='topic_question'::regclass AND attname='sources'
+                """).query(String.class).single()).contains("正文指纹");
         var excerptComment = jdbc.sql("""
                 SELECT col_description(to_regclass(:table), attnum)
                 FROM pg_attribute WHERE attrelid=to_regclass(:table) AND attname='body_version'

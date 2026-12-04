@@ -656,6 +656,22 @@ li {
   max-width: 72ch;
   margin-inline: auto;
 }
+/* 资料选择区单独滚动，较长资料名单保持问题输入可达。 */
+.topic-question-sources {
+  min-width: 0;
+  max-height: 245px;
+  overflow-y: auto;
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.topic-question-sources label {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
 .question-composer,
 .question-turn {
   display: grid;

@@ -8,6 +8,7 @@ import { WorkspaceResources } from "./WorkspaceResources";
 import { ModelSettings } from "./ModelSettings";
 import { NoteSource } from "./NoteSource";
 import { WorkspaceSearch } from "./WorkspaceSearch";
+import { TopicQuestions } from "./TopicQuestions";
 
 // 笔记功能和编辑器分层加载，收藏与阅读入口不承担编辑器加载开销。
 const WorkspaceNotes = lazy(() => import("./WorkspaceNotes").then((module) => ({ default: module.WorkspaceNotes })));
@@ -100,9 +101,10 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
   const [signingOut, setSigningOut] = useState(false);
   const [pathname, params = ""] = path.split("?", 2);
   const [page, folderId, sourceVersion, sourceParagraph, sourceNoteId] = pathname.split("/");
-  const folder = page === "folders" ? folders.find((entry) => entry.id === folderId) : undefined;
+  const folder = page === "folders" || page === "topic" ? folders.find((entry) => entry.id === folderId) : undefined;
   const showResources = page === "inbox" || page === "resources" || Boolean(folderId && page === "folders");
-  const title = page === "source" ? "笔记来源" : page === "resource" ? "资料详情"
+  const title = page === "topic" ? "专题问答" : page === "topic-source" ? "专题问答来源"
+    : page === "source" ? "笔记来源" : page === "resource" ? "资料详情"
     : folder?.name ?? destinations.find(([id]) => id === page)?.[1] ?? "工作台";
 
   useEffect(() => {
@@ -172,7 +174,8 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
         <div className="content real-workspace">
           <header>
             <h1>{title}</h1>
-            {!["settings", "notes", "source", "search", "resource"].includes(page) &&
+            {page === "folders" && folder && <a className="note-action" href={`#/topic/${folder.id}`}>专题问答</a>}
+            {!["settings", "notes", "source", "search", "resource", "topic", "topic-source"].includes(page) &&
               <button type="button" className="primary" onClick={() => { setNotice(""); setImporting(true); }}>收藏网页</button>}
           </header>
           {notice && <p role="status">{notice}</p>}
@@ -183,6 +186,10 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
           }}>重试</button></p>}
           {page === "settings" ? <ModelSettings onExpired={onSignedOut} />
             : page === "search" ? <WorkspaceSearch key={params} api={api} params={params} onExpired={onSignedOut} />
+            : page === "topic" && folderId ? <TopicQuestions key={folderId} api={api} folderId={folderId}
+              folderName={folder?.name} onExpired={onSignedOut} />
+            : page === "topic-source" ? <NoteSource key={path} api={api} topicId={folderId}
+              resourceId={sourceVersion ?? ""} version={sourceParagraph} paragraph={Number(sourceNoteId)} />
             : page === "resource" ? <NoteSource key={path} api={api} resourceId={folderId ?? ""}
               searchHref={params ? `#/search?${params}` : "#/search"} />
             : page === "notes" ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
