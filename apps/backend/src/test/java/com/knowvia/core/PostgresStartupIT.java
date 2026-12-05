@@ -86,10 +86,14 @@ class PostgresStartupIT {
                 "web_content", "reading_assistance", "workspace_model_credential", "workspace_model_selection", "resource_question",
                 "workspace_note", "workspace_note_version", "workspace_note_excerpt", "topic_question");
         // 新旧数据库均按版本迁移，重复启动不会重建正文表。
-        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14') and success")
+        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15') and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(14);
+        assertThat(migrations).isEqualTo(15);
+        assertThat(jdbc.sql("""
+                SELECT col_description('workspace_note'::regclass, attnum)
+                FROM pg_attribute WHERE attrelid='workspace_note'::regclass AND attname='folder_id'
+                """).query(String.class).single()).contains("笔记所属专题");
         assertThat(jdbc.sql("""
                 SELECT col_description('topic_question'::regclass, attnum)
                 FROM pg_attribute WHERE attrelid='topic_question'::regclass AND attname='sources'

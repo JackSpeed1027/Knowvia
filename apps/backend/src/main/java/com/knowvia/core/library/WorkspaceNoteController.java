@@ -30,6 +30,13 @@ class WorkspaceNoteController {
         return notes.list(space);
     }
 
+    @GetMapping("/folders/{folder}/notes")
+    List<Summary> listInFolder(@PathVariable UUID space, @PathVariable UUID folder, Authentication auth) {
+        library.requireWorkspace(space, auth.getName());
+        library.requireFolder(space, folder);
+        return notes.listInFolder(space, folder);
+    }
+
     @GetMapping("/notes/{id}")
     Detail detail(@PathVariable UUID space, @PathVariable UUID id, Authentication auth) {
         library.requireWorkspace(space, auth.getName());

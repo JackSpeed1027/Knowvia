@@ -43,6 +43,15 @@ public class TopicQuestions {
         return new History(turns, rows.size() > 20 ? turns.getLast().id() : null);
     }
 
+    /** 历史深链与笔记草稿只读取指定空间、专题内的问答。 */
+    public Turn get(UUID space, UUID folder, UUID id) {
+        return repository.find(space, folder, id).orElseThrow(TopicQuestions::missing);
+    }
+
+    public String folderName(UUID space, UUID folder) {
+        return repository.folderName(space, folder).orElseThrow(TopicQuestions::missing);
+    }
+
     public Turn ask(UUID space, UUID folder, Request request) {
         requireFolder(space, folder);
         var ids = request.resourceIds();

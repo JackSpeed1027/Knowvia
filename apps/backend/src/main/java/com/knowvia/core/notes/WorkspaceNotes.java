@@ -7,6 +7,7 @@ import java.util.UUID;
 
 import com.knowvia.core.webcontent.WebContentService;
 import com.knowvia.core.reading.ResourceQuestions;
+import com.knowvia.core.reading.TopicQuestions;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -26,6 +27,10 @@ public class WorkspaceNotes {
 
     public List<Summary> list(UUID space) {
         return notes.list(space);
+    }
+
+    public List<Summary> listInFolder(UUID space, UUID folder) {
+        return notes.listInFolder(space, folder);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -58,11 +63,62 @@ public class WorkspaceNotes {
                         .append(citation.quote().replace("\n", "\n> "));
             }
         }
-        String question = turn.question().strip().replaceAll("\\s+", " ");
+        return new QuestionDraft(draftTitle(turn.question()), markdown.toString(), displayTitle(sourceTitle, source),
+                answer.citations(), !turn.bodyVersion().equals(source.bodyVersion()));
+    }
+
+    public TopicDraft topicDraft(UUID space, String folderName, TopicQuestions.Turn turn) {
+        var answer = topicAnswer(turn);
+        var markdown = new StringBuilder("## 问题\n\n").append(turn.question())
+                .append("\n\n## 回答\n\n").append(answer.text());
+        if (answer.insufficient()) markdown.append("\n\n当前可核验的证据不足以支持跨资料比较。");
+        if (answer.partial()) markdown.append("\n\n本次回答依据各篇网页的部分正文。");
+        var citations = answer.citations().stream().map(citation -> {
+            var source = citation.source();
+            var current = content.read(space, source.resourceId());
+            return new TopicDraftCitation(source.title(), citation.paragraph(), citation.quote(),
+                    !"ready".equals(current.status()) || !source.bodyVersion().equals(current.bodyVersion()));
+        }).toList();
+        if (!citations.isEmpty()) {
+            markdown.append("\n\n## 原文依据");
+            for (var citation : citations) {
+                markdown.append("\n\n").append(citation.sourceTitle()).append(" · 第 ").append(citation.paragraph())
+                        .append(" 段\n\n> ").append(citation.quote().replace("\n", "\n> "));
+            }
+        }
+        return new TopicDraft(draftTitle(turn.question()), markdown.toString(), folderName, citations);
+    }
+
+    @Transactional
+    public Note saveTopicDraft(UUID space, UUID folder, TopicQuestions.Turn turn, Create input) {
+        if (input.id() == null) throw invalid();
+        var answer = topicAnswer(turn);
+        // 笔记、专题归属、初始版本与多来源引文同一次提交。重发时直接返回已创建的笔记。
+        UUID id = derivedId("topic-note:" + folder + ":" + turn.id() + ":" + input.id());
+        var inserted = notes.create(space, folder, id, title(input.title()), markdown(input.markdown()));
+        if (inserted.isEmpty()) return note(space, id);
+        notes.snapshot(space, inserted.get());
+        for (int index = 0; index < answer.citations().size(); index++) {
+            var citation = answer.citations().get(index);
+            var source = citation.source();
+            var excerpt = new Excerpt(source.resourceId(), derivedId("topic-excerpt:" + id + ":" + index),
+                    source.bodyVersion(), citation.paragraph(), citation.quote(), source.title(),
+                    notes.sourceUrl(space, source.resourceId()), false);
+            if (!notes.append(space, id, excerpt)) throw conflict();
+        }
+        return note(space, id);
+    }
+
+    private static TopicQuestions.Answer topicAnswer(TopicQuestions.Turn turn) {
+        if (!"ready".equals(turn.status()) || turn.answer() == null || turn.answer().text().isBlank()) throw conflict();
+        return turn.answer();
+    }
+
+    private static String draftTitle(String input) {
+        String question = input.strip().replaceAll("\\s+", " ");
         int end = Math.min(160, question.length());
         if (end < question.length() && Character.isHighSurrogate(question.charAt(end - 1))) end--;
-        return new QuestionDraft(question.substring(0, end), markdown.toString(), displayTitle(sourceTitle, source),
-                answer.citations(), !turn.bodyVersion().equals(source.bodyVersion()));
+        return question.substring(0, end);
     }
 
     @Transactional
@@ -173,7 +229,7 @@ public class WorkspaceNotes {
         return new ResponseStatusException(HttpStatus.CONFLICT);
     }
 
-    public record Note(UUID id, String title, String markdown, long version, OffsetDateTime updatedAt) {}
+    public record Note(UUID id, String title, String markdown, long version, OffsetDateTime updatedAt, UUID folderId) {}
     public record Summary(UUID id, String title, long version, OffsetDateTime updatedAt) {}
     public record Detail(Note note, List<Excerpt> excerpts) {}
     public record Create(UUID id, String title, String markdown) {}
@@ -185,4 +241,6 @@ public class WorkspaceNotes {
     public record Capture(UUID id, UUID noteId, String newTitle, String bodyVersion, int paragraph, String quote) {}
     public record QuestionDraft(String title, String markdown, String sourceTitle,
                                 List<ResourceQuestions.Citation> citations, boolean historicalSource) {}
+    public record TopicDraft(String title, String markdown, String folderName, List<TopicDraftCitation> citations) {}
+    public record TopicDraftCitation(String sourceTitle, int paragraph, String quote, boolean historicalSource) {}
 }

@@ -103,7 +103,8 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
   const [page, folderId, sourceVersion, sourceParagraph, sourceNoteId] = pathname.split("/");
   const folder = page === "folders" || page === "topic" ? folders.find((entry) => entry.id === folderId) : undefined;
   const showResources = page === "inbox" || page === "resources" || Boolean(folderId && page === "folders");
-  const title = page === "topic" ? "专题问答" : page === "topic-source" ? "专题问答来源"
+  const title = page === "notes" && folderId === "in-topic" ? "专题笔记"
+    : page === "topic" ? "专题问答" : page === "topic-source" ? "专题问答来源"
     : page === "source" ? "笔记来源" : page === "resource" ? "资料详情"
     : folder?.name ?? destinations.find(([id]) => id === page)?.[1] ?? "工作台";
 
@@ -174,7 +175,10 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
         <div className="content real-workspace">
           <header>
             <h1>{title}</h1>
-            {page === "folders" && folder && <a className="note-action" href={`#/topic/${folder.id}`}>专题问答</a>}
+            {page === "folders" && folder && <div className="bar">
+              <a className="note-action" href={`#/topic/${folder.id}`}>专题问答</a>
+              <a className="note-action" href={`#/notes/in-topic/${folder.id}`}>专题笔记</a>
+            </div>}
             {!["settings", "notes", "source", "search", "resource", "topic", "topic-source"].includes(page) &&
               <button type="button" className="primary" onClick={() => { setNotice(""); setImporting(true); }}>收藏网页</button>}
           </header>
@@ -186,8 +190,8 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
           }}>重试</button></p>}
           {page === "settings" ? <ModelSettings onExpired={onSignedOut} />
             : page === "search" ? <WorkspaceSearch key={params} api={api} params={params} onExpired={onSignedOut} />
-            : page === "topic" && folderId ? <TopicQuestions key={folderId} api={api} folderId={folderId}
-              folderName={folder?.name} onExpired={onSignedOut} />
+            : page === "topic" && folderId ? <TopicQuestions key={path} api={api} folderId={folderId}
+              folderName={folder?.name} focusedTurnId={sourceVersion} onExpired={onSignedOut} />
             : page === "topic-source" ? <NoteSource key={path} api={api} topicId={folderId}
               resourceId={sourceVersion ?? ""} version={sourceParagraph} paragraph={Number(sourceNoteId)} />
             : page === "resource" ? <NoteSource key={path} api={api} resourceId={folderId ?? ""}
@@ -195,7 +199,8 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
             : page === "notes" ? <Suspense fallback={<p role="status">正在打开笔记…</p>}>
               <WorkspaceNotes api={api.notes} workspaceId={session.workspace.id} noteId={folderId}
                 questionResourceId={folderId === "from-question" ? sourceVersion : undefined}
-                questionTurnId={folderId === "from-question" ? sourceParagraph : undefined} />
+                questionFolderId={folderId === "from-topic" ? sourceVersion : undefined}
+                questionTurnId={sourceParagraph} folderId={folderId === "in-topic" ? sourceVersion : undefined} />
             </Suspense>
             : page === "source" ? <NoteSource key={path} api={api} resourceId={folderId ?? ""} version={sourceVersion ?? ""}
               paragraph={Number(sourceParagraph)} noteId={sourceNoteId} />

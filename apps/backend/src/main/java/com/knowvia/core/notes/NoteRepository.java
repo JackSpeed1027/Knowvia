@@ -25,8 +25,20 @@ class NoteRepository {
         return jdbc.sql("""
                 SELECT id,title,version,updated_at FROM workspace_note
                 WHERE workspace_id=:space ORDER BY updated_at DESC,id DESC
-                """).param("space", space).query((row, i) -> new Summary(row.getObject("id", UUID.class),
-                row.getString("title"), row.getLong("version"), row.getObject("updated_at", OffsetDateTime.class))).list();
+                """).param("space", space).query(this::summary).list();
+    }
+
+    List<Summary> listInFolder(UUID space, UUID folder) {
+        // 专题列表与全局列表共用笔记主键，按空间与专题过滤。
+        return jdbc.sql("""
+                SELECT id,title,version,updated_at FROM workspace_note
+                WHERE workspace_id=:space AND folder_id=:folder ORDER BY updated_at DESC,id DESC
+                """).param("space", space).param("folder", folder).query(this::summary).list();
+    }
+
+    String sourceUrl(UUID space, UUID resource) {
+        return jdbc.sql("SELECT url FROM resource WHERE workspace_id=:space AND id=:resource")
+                .param("space", space).param("resource", resource).query(String.class).optional().orElse("");
     }
 
     Optional<Note> find(UUID space, UUID id) {
@@ -35,10 +47,15 @@ class NoteRepository {
     }
 
     Optional<Note> create(UUID space, UUID id, String title, String markdown) {
+        return create(space, null, id, title, markdown);
+    }
+
+    Optional<Note> create(UUID space, UUID folder, UUID id, String title, String markdown) {
         return jdbc.sql("""
-                INSERT INTO workspace_note(workspace_id,id,title,markdown) VALUES (:space,:id,:title,:markdown)
+                INSERT INTO workspace_note(workspace_id,folder_id,id,title,markdown) VALUES (:space,:folder,:id,:title,:markdown)
                 ON CONFLICT DO NOTHING RETURNING *
-                """).param("space", space).param("id", id).param("title", title).param("markdown", markdown)
+                """).param("space", space).param("folder", folder, java.sql.Types.OTHER)
+                .param("id", id).param("title", title).param("markdown", markdown)
                 .query(this::note).optional();
     }
 
@@ -114,6 +131,11 @@ class NoteRepository {
 
     private Note note(ResultSet row, int index) throws SQLException {
         return new Note(row.getObject("id", UUID.class), row.getString("title"), row.getString("markdown"),
+                row.getLong("version"), row.getObject("updated_at", OffsetDateTime.class), row.getObject("folder_id", UUID.class));
+    }
+
+    private Summary summary(ResultSet row, int index) throws SQLException {
+        return new Summary(row.getObject("id", UUID.class), row.getString("title"),
                 row.getLong("version"), row.getObject("updated_at", OffsetDateTime.class));
     }
 }

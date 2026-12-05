@@ -205,6 +205,11 @@ class LibraryService {
                 before.version() == after.version() ? 0 : 1, repository.inboxCount(workspaceId));
     }
 
+    /** 校验专题时沿用资料分类的空间边界。调用方先检查会话归属。 */
+    void requireFolder(UUID workspaceId, UUID folder) {
+        if (!repository.ownsFolders(workspaceId, List.of(folder))) throw missing();
+    }
+
     void requireWorkspace(UUID workspaceId, String principal) {
         // 路径里的空间 ID 由调用方提供，必须用服务端会话身份核验。
         if (!repository.ownsWorkspace(workspaceId, principal)) throw missing();

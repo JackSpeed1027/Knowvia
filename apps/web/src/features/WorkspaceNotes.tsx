@@ -6,36 +6,40 @@ import type { NoteApi, NoteDetail, NoteFields, NoteSummary, QuestionNoteDraft, Q
 const MarkdownNoteEditor = lazy(() => import("./MarkdownNoteEditor"));
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
 
-export function WorkspaceNotes({ api, workspaceId, noteId, questionResourceId, questionTurnId }: {
-  api: NoteApi; workspaceId: string; noteId?: string; questionResourceId?: string; questionTurnId?: string;
+export function WorkspaceNotes({ api, workspaceId, noteId, questionResourceId, questionFolderId, questionTurnId, folderId }: {
+  api: NoteApi; workspaceId: string; noteId?: string; questionResourceId?: string; questionFolderId?: string;
+  questionTurnId?: string; folderId?: string;
 }) {
-  if (questionResourceId && questionTurnId) {
-    return <QuestionDraft key={`${workspaceId}.${questionResourceId}.${questionTurnId}`} api={api} workspaceId={workspaceId}
-      resourceId={questionResourceId} turnId={questionTurnId} />;
+  const originId = questionFolderId ?? questionResourceId;
+  if (originId && questionTurnId) {
+    return <QuestionDraft key={`${workspaceId}.${Boolean(questionFolderId)}.${originId}.${questionTurnId}`} api={api}
+      workspaceId={workspaceId} originId={originId} turnId={questionTurnId} topic={Boolean(questionFolderId)} />;
   }
+  if (folderId) return <NoteList key={folderId} api={api} folderId={folderId} />;
   if (noteId) return <NoteEditor key={noteId} api={api} workspaceId={workspaceId} noteId={noteId} />;
   return <NoteList api={api} />;
 }
 
-function NoteList({ api }: { api: NoteApi }) {
+function NoteList({ api, folderId }: { api: NoteApi; folderId?: string }) {
   const [notes, setNotes] = useState<NoteSummary[]>();
   const [query, setQuery] = useState("");
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
   useEffect(() => {
     let active = true;
-    api.list().then((items) => { if (active) setNotes(items); }).catch(() => { if (active) setError(true); });
+    api.list(folderId).then((items) => { if (active) setNotes(items); }).catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [api, reload]);
+  }, [api, folderId, reload]);
   const filtered = notes?.filter((note) => note.title.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   return <section className="notes-workspace" aria-label="笔记列表">
     <div className="bar">
-      <a className="note-action" href="#/notes/new">新建笔记</a>
+      {folderId ? <a href={`#/folders/${folderId}`}>返回专题</a> : <a className="note-action" href="#/notes/new">新建笔记</a>}
       {notes && notes.length > 0 && <label>搜索笔记 <input value={query} onChange={(event) => setQuery(event.target.value)} /></label>}
     </div>
     {error && <p role="alert">暂时无法加载笔记。 <button type="button" onClick={() => { setError(false); setReload((value) => value + 1); }}>重试</button></p>}
     {!notes && !error && <p role="status">正在读取笔记…</p>}
-    {filtered?.length === 0 && <p className="resource-meta">{query ? "没有匹配的笔记。" : "还没有笔记。可新建笔记，也可从网页阅读器保存摘录。"}</p>}
+    {filtered?.length === 0 && <p className="resource-meta">{query ? "没有匹配的笔记。"
+      : folderId ? "这个专题还没有笔记。可从专题问答整理一篇笔记。" : "还没有笔记。可新建笔记，也可从网页阅读器保存摘录。"}</p>}
     <ul className="note-list">
       {filtered?.map((note) => <li key={note.id}>
         <a href={`#/notes/${note.id}`}>{note.title}</a>
@@ -49,21 +53,23 @@ type Draft = NoteFields & { version: number };
 const emptyDraft: Draft = { title: "", markdown: "", version: 0 };
 
 /** 先载入已核验的问答引用，再挂载共享编辑器，防止延迟响应覆盖编辑。 */
-function QuestionDraft({ api, workspaceId, resourceId, turnId }: QuestionSource & { api: NoteApi; workspaceId: string }) {
+function QuestionDraft({ api, workspaceId, originId, turnId, topic }: {
+  api: NoteApi; workspaceId: string; originId: string; turnId: string; topic: boolean;
+}) {
   const [template, setTemplate] = useState<QuestionNoteDraft>();
   const [error, setError] = useState(false);
   const [reload, setReload] = useState(0);
-  const returnLink = `#/question/${resourceId}/${turnId}`;
+  const returnLink = `#/${topic ? "topic" : "question"}/${originId}/${turnId}`;
   useEffect(() => {
     let active = true;
-    api.questionDraft({ resourceId, turnId })
+    api.questionDraft(topic ? { folderId: originId, turnId } : { resourceId: originId, turnId })
       .then((loaded) => { if (active) setTemplate(loaded); })
       .catch(() => { if (active) setError(true); });
     return () => { active = false; };
-  }, [api, resourceId, turnId, reload]);
+  }, [api, originId, turnId, topic, reload]);
 
   if (template) return <NoteEditor api={api} workspaceId={workspaceId} noteId="new"
-    question={{ source: { resourceId, turnId }, template, returnLink }} />;
+    question={{ source: topic ? { folderId: originId, turnId } : { resourceId: originId, turnId }, template, returnLink }} />;
   return <section className="notes-workspace">
     <a href={returnLink}>返回原问答</a>
     {error ? <p role="alert">无法读取问答草稿。 <button type="button" onClick={() => {
@@ -93,7 +99,10 @@ function NoteEditor({ api, workspaceId, noteId, question }: {
   question?: { source: QuestionSource; template: QuestionNoteDraft; returnLink: string };
 }) {
   const creating = noteId === "new";
-  const draftKey = question ? `question.${question.source.resourceId}.${question.source.turnId}` : noteId;
+  // 单篇草稿沿用旧的存储键，专题草稿按专题和问答隔离。
+  const draftKey = !question ? noteId : "folderId" in question.source
+    ? `topic.${question.source.folderId}.${question.source.turnId}`
+    : `question.${question.source.resourceId}.${question.source.turnId}`;
   const storageKey = `knowvia.note.draft.${workspaceId}.${draftKey}`;
   const templateDraft = question ? { title: question.template.title, markdown: question.template.markdown, version: 0 } : emptyDraft;
   const [detail, setDetail] = useState<NoteDetail>();
@@ -206,7 +215,10 @@ function NoteEditor({ api, workspaceId, noteId, question }: {
 
   return <section className="notes-workspace" aria-label="笔记编辑">
     <nav aria-label="笔记位置">{question ? <a href={question.returnLink}>返回原问答</a> : <a href="#/notes">全部笔记</a>}
-      <span className="resource-meta"> / {question ? "问答笔记草稿" : creating ? "新建" : detail?.note.title}</span></nav>
+      <span className="resource-meta"> / {question ? "问答笔记草稿" : creating ? "新建" : detail?.note.title}</span>
+      {question?.template.folderName && <p className="resource-meta">保存到专题「{question.template.folderName}」</p>}
+    </nav>
+    {detail?.note.folderId && <a href={`#/notes/in-topic/${detail.note.folderId}`}>查看专题笔记</a>}
     <div className="note-editor-layout">
       <form className="note-editor" onSubmit={(event) => { event.preventDefault(); void save(); }}>
         <label htmlFor="note-title">标题</label>
@@ -250,11 +262,11 @@ function NoteEditor({ api, workspaceId, noteId, question }: {
       </form>
       {question && <aside className="note-side" aria-label="问答来源">
         <h2>问答来源</h2>
-        <p>{question.template.sourceTitle}</p>
+        {question.template.sourceTitle && <p>{question.template.sourceTitle}</p>}
         {question.template.historicalSource && <p className="resource-meta">原问答使用的正文版本已更新或暂不可用，保存时仍会附上原引文。</p>}
-        {question.template.citations.map(({ paragraph, quote }) => <article key={`${paragraph}-${quote}`} className="note-excerpt">
+        {question.template.citations.map(({ paragraph, quote, sourceTitle, historicalSource }, index) => <article key={index} className="note-excerpt">
           <blockquote>{quote}</blockquote>
-          <p className="resource-meta">第 {paragraph} 段</p>
+          <p className="resource-meta">{sourceTitle && `${sourceTitle} · `}第 {paragraph} 段{historicalSource && " · 历史引文"}</p>
         </article>)}
       </aside>}
       {detail && <aside className="note-side" aria-label="原文摘录和版本">
@@ -265,7 +277,7 @@ function NoteEditor({ api, workspaceId, noteId, question }: {
           <p className="resource-meta">{excerpt.sourceTitle} · 第 {excerpt.paragraph} 段</p>
           {excerpt.currentSource && <a href={`#/source/${excerpt.resourceId}/${excerpt.bodyVersion}/${excerpt.paragraph}/${noteId}`}>查看原文段落</a>}
           {!excerpt.currentSource && <p className="resource-meta">来源正文已更新或暂不可用，保留捕获时的摘录。</p>}
-          <a href={excerpt.sourceUrl} target="_blank" rel="noreferrer">打开原网页</a>
+          {excerpt.sourceUrl && <a href={excerpt.sourceUrl} target="_blank" rel="noreferrer">打开原网页</a>}
         </article>)}
         <h2>版本记录</h2>
         {versions === null ? <button type="button" onClick={() => void history()}>查看版本</button> : <ul className="note-versions">

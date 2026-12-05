@@ -41,6 +41,11 @@ class TopicQuestionRepository {
                 .param("space", space).param("folder", folder).query(Boolean.class).single();
     }
 
+    Optional<String> folderName(UUID space, UUID folder) {
+        return jdbc.sql("SELECT name FROM folder WHERE workspace_id=:space AND id=:folder")
+                .param("space", space).param("folder", folder).query(String.class).optional();
+    }
+
     List<Option> options(UUID space, UUID folder, int limit) {
         return jdbc.sql(READY_SOURCES + " ORDER BY r.created_at DESC,r.id LIMIT :limit")
                 .param("space", space).param("folder", folder).param("limit", limit)

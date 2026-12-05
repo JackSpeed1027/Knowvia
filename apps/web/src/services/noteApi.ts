@@ -2,17 +2,21 @@ import { request, writeRequest } from "./authApi";
 
 export type NoteFields = { title: string; markdown: string };
 export type NoteSummary = { id: string; title: string; version: number; updatedAt: string };
-export type SavedNote = NoteSummary & NoteFields;
+export type SavedNote = NoteSummary & NoteFields & { folderId?: string | null };
 export type NoteExcerpt = {
   id: string; resourceId: string; bodyVersion: string; paragraph: number; quote: string;
   sourceTitle: string; sourceUrl: string; currentSource: boolean;
 };
 export type NoteDetail = { note: SavedNote; excerpts: NoteExcerpt[] };
-export type QuestionSource = { resourceId: string; turnId: string };
+export type QuestionSource = { resourceId: string; turnId: string } | { folderId: string; turnId: string };
 export type QuestionNoteDraft = NoteFields & {
-  sourceTitle: string; citations: { paragraph: number; quote: string }[]; historicalSource: boolean;
+  sourceTitle?: string; folderName?: string; historicalSource?: boolean;
+  citations: { paragraph: number; quote: string; sourceTitle?: string; historicalSource?: boolean }[];
 };
-const questionPath = ({ resourceId, turnId }: QuestionSource) => `/resources/${resourceId}/questions/${turnId}/note-draft`;
+const questionPath = (source: QuestionSource) => {
+  const parent = "folderId" in source ? `/folders/${source.folderId}` : `/resources/${source.resourceId}`;
+  return `${parent}/questions/${source.turnId}/note-draft`;
+};
 type Capture = {
   id: string; noteId: string | null; newTitle: string;
   bodyVersion: string; paragraph: number; quote: string;
@@ -28,7 +32,7 @@ export function workspaceNoteApi(workspaceId: string) {
     return (await writeRequest(base + path, method, body)).json();
   }
   return {
-    list: () => read<NoteSummary[]>("/notes"),
+    list: (folderId?: string) => read<NoteSummary[]>(folderId ? `/folders/${folderId}/notes` : "/notes"),
     detail: (id: string) => read<NoteDetail>(`/notes/${id}`),
     create: (id: string, content: NoteFields) => write<SavedNote>("/notes", "POST", { id, ...content }),
     save: (id: string, content: NoteFields, version: number) => write<SavedNote>(`/notes/${id}`, "PATCH", { ...content, version }),

@@ -4,8 +4,8 @@ import type { LibraryApi, TopicHistory, TopicOptions, TopicTurn } from "../servi
 import { modelFailureMessages, modelProviderLabels } from "../services/modelFeedback";
 
 /** 专题的选源、提交和历史都走正式接口，离开页面不会取消已提交任务。 */
-export function TopicQuestions({ api, folderId, folderName, onExpired }: {
-  api: LibraryApi; folderId: string; folderName?: string; onExpired: () => void;
+export function TopicQuestions({ api, folderId, folderName, focusedTurnId, onExpired }: {
+  api: LibraryApi; folderId: string; folderName?: string; focusedTurnId?: string; onExpired: () => void;
 }) {
   const [options, setOptions] = useState<TopicOptions>();
   const [history, setHistory] = useState<TopicHistory>();
@@ -18,6 +18,19 @@ export function TopicQuestions({ api, folderId, folderName, onExpired }: {
   const [revision, setRevision] = useState(0);
   const submitted = useRef<{ key: string; id: string } | null>(null);
   const acting = useRef(false);
+  const [focusedTurn, setFocusedTurn] = useState<TopicTurn>();
+  const turnHeading = useRef<HTMLHeadingElement>(null);
+  const positioned = useRef(false);
+
+  useEffect(() => {
+    if (!focusedTurnId) return;
+    // 返回草稿来源时，指定回答即使已移出历史首屏也能单独定位。
+    let active = true;
+    api.topicQuestion(folderId, focusedTurnId)
+      .then(({ body }) => { if (active) setFocusedTurn(body); })
+      .catch(() => { if (active) setLoadError(true); });
+    return () => { active = false; };
+  }, [api, folderId, focusedTurnId, revision]);
 
   useEffect(() => {
     let active = true;
@@ -74,6 +87,13 @@ export function TopicQuestions({ api, folderId, folderName, onExpired }: {
 
   const turns = [...(history?.turns ?? []),
     ...(older?.turns ?? []).filter((item) => !history?.turns.some((turn) => turn.id === item.id))];
+  if (focusedTurn && !turns.some((turn) => turn.id === focusedTurn.id)) turns.unshift(focusedTurn);
+  const hasFocusedTurn = turns.some((turn) => turn.id === focusedTurnId);
+  useEffect(() => {
+    if (!hasFocusedTurn || positioned.current) return;
+    turnHeading.current?.focus();
+    positioned.current = true;
+  }, [hasFocusedTurn]);
   const hasPending = turns.some(pending);
   const selectedOptions = options?.items.filter((item) => selected.includes(item.id)) ?? [];
   const next = older ? older.nextCursor : history?.nextCursor;
@@ -130,7 +150,7 @@ export function TopicQuestions({ api, folderId, folderName, onExpired }: {
     {history && turns.length === 0 && <p className="resource-meta">此专题还没有问答。</p>}
     <ol className="question-turns">
       {turns.map((turn) => <li key={turn.id} className="question-turn">
-        <h3>{turn.question}</h3>
+        <h3 tabIndex={-1} ref={turn.id === focusedTurnId ? turnHeading : undefined}>{turn.question}</h3>
         <p className="resource-meta">{turn.sources.map((source) => source.title).join(" · ")}</p>
         <p className="resource-meta">{modelProviderLabels[turn.provider] ?? turn.provider} · {turn.model}</p>
         {pending(turn) && <p role="status">{turn.status === "queued" ? "已排队" : "正在等待模型并核验引文"}。离开页面后会继续处理。</p>}
@@ -152,6 +172,8 @@ export function TopicQuestions({ api, folderId, folderName, onExpired }: {
               <a href={`#/topic-source/${folderId}/${source.resourceId}/${source.bodyVersion}/${paragraph}`}>{source.title} · 第 {paragraph} 段</a>
             </li>)}</ul>
           </details>}
+          {turn.status === "ready" && turn.answer.text && <a className="note-action"
+            href={`#/notes/from-topic/${folderId}/${turn.id}`}>整理为笔记</a>}
         </>}
       </li>)}
     </ol>

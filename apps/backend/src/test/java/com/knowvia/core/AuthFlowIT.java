@@ -374,12 +374,12 @@ class AuthFlowIT {
         assertThat(historical.path("currentSource").asBoolean()).isFalse();
         assertThat(historical.path("quote").asString()).isEqualTo("第一段");
         verifyWorkspaceSearch(alice, bob, own, other, resourceId, questionNote);
-        verifyTopicQuestion(alice, bob, own, folder, resourceId, bobResourceId);
+        verifyTopicQuestion(alice, bob, own, folder, resourceId, bobResourceId, jdbc);
     }
 
     /** 执行真正的后台任务，核对专题范围、重复提交和两个来源的证据。 */
     private void verifyTopicQuestion(Client alice, Client bob, String own, String folder,
-                                     String first, String outside) throws Exception {
+                                     String first, String outside, JdbcClient jdbc) throws Exception {
         String endpoint = own + "/folders/" + folder + "/questions";
         var created = alice.post(own + "/resources",
                 "{\"url\":\"https://example.test/extra-topic\",\"title\":\"比较资料\"}", true);
@@ -409,12 +409,50 @@ class AuthFlowIT {
                 assertThat(citations.path(1).path("source").path("resourceId").asString()).isEqualTo(second);
                 assertThat(citations.path(1).path("source").path("bodyVersion").asString()).hasSize(64);
                 assertThat(turn.path("answer").path("insufficient").asBoolean()).isFalse();
+                verifyTopicNote(alice, bob, own, folder, endpoint + "/" + turn.path("id").asString(), second, jdbc);
                 return;
             }
             assertThat(turn.path("status").asString()).isIn("queued", "running");
             Thread.sleep(100);
         }
         throw new AssertionError("未观察到专题问答完成");
+    }
+
+    /** 专题草稿只读，显式保存后专题列表和全局搜索引用同一正式笔记。 */
+    private void verifyTopicNote(Client alice, Client bob, String own, String folder, String question,
+                                 String changedSource, JdbcClient jdbc) throws Exception {
+        String listing = own + "/folders/" + folder + "/notes";
+        String draft = question + "/note-draft";
+        assertThat(alice.get(question).statusCode()).isEqualTo(200);
+        var preview = alice.get(draft);
+        assertThat(preview.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(preview.body()).path("folderName").asString()).isEqualTo("研究");
+        assertThat(json.readTree(preview.body()).path("citations").size()).isEqualTo(2);
+        assertThat(json.readTree(alice.get(listing).body()).size()).isZero();
+        String input = json.createObjectNode().put("id", UUID.randomUUID().toString())
+                .put("title", "专题问答验收笔记").put("markdown", "保存后索引验收").toString();
+        assertThat(bob.get(draft).statusCode()).isEqualTo(404);
+        assertThat(bob.get(listing).statusCode()).isEqualTo(404);
+        assertThat(bob.post(draft, input, true).statusCode()).isEqualTo(404);
+        // 仅改本次测试的正文，验证保存仍绑定问答当时的正文版本。
+        jdbc.sql("UPDATE web_content SET body=body || '正文已修改' WHERE resource_id=:id")
+                .param("id", UUID.fromString(changedSource)).update();
+        var saved = alice.post(draft, input, true);
+        assertThat(saved.statusCode()).isEqualTo(200);
+        assertThat(alice.post(draft, input, true).body()).isEqualTo(saved.body());
+        var note = json.readTree(saved.body());
+        String id = note.path("id").asString();
+        assertThat(note.path("folderId").asString()).isEqualTo(folder);
+        var names = json.readTree(alice.get(listing).body());
+        assertThat(names.size()).isEqualTo(1);
+        assertThat(names.path(0).path("id").asString()).isEqualTo(id);
+        assertThat(search(alice, own, "保存后索引验收", "note").path(0).path("id").asString()).isEqualTo(id);
+        var detail = json.readTree(alice.get(own + "/notes/" + id).body());
+        assertThat(detail.path("excerpts").size()).isEqualTo(2);
+        var historical = StreamSupport.stream(detail.path("excerpts").spliterator(), false)
+                .filter(item -> changedSource.equals(item.path("resourceId").asString())).findFirst().orElseThrow();
+        assertThat(historical.path("currentSource").asBoolean()).isFalse();
+        assertThat(historical.path("quote").asString()).isEqualTo("第二段");
     }
 
     /** 验证搜索读到最新正式笔记、网页正文片段和正确的空间边界。 */

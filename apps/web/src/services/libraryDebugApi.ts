@@ -112,6 +112,7 @@ export function libraryApi(workspaceId: string) {
     topicSources: (folder: string) => run<TopicOptions>(`/folders/${folder}/questions/sources`, "GET"),
     topicQuestions: (folder: string, before?: string) => run<TopicHistory>(
       `/folders/${folder}/questions${before ? "?" + new URLSearchParams({ before }) : ""}`, "GET"),
+    topicQuestion: (folder: string, id: string) => run<TopicTurn>(`/folders/${folder}/questions/${id}`, "GET"),
     askTopic: (folder: string, id: string, question: string, resourceIds: string[]) =>
       run<TopicTurn>(`/folders/${folder}/questions`, "POST", { id, question, resourceIds }),
     retryTopic: (folder: string, id: string) => run<TopicTurn>(`/folders/${folder}/questions/${id}/retry`, "POST"),
