@@ -642,10 +642,82 @@ li {
   overflow-wrap: anywhere;
 }
 .web-reader-body {
+  margin: 18px auto 0;
+}
+.reader-heading,
+.resource-overview {
+  max-width: 760px;
+  margin-inline: auto;
+}
+.reader-heading {
+  display: block;
+}
+.reader-heading h2,
+.resource-overview > h2 {
+  font-size: clamp(1.4rem, 1.1rem + 1.4vw, 2.25rem);
+  line-height: 1.26;
+  margin: 14px 0 6px;
+}
+.resource-overview .resource-description {
+  padding: 12px 14px;
+  border-radius: var(--radius);
+  background: var(--subtle);
+}
+.reader-columns {
+  min-width: 0;
+}
+.reader-text {
+  max-width: 68ch;
+  margin-inline: auto;
+  font-size: 16px;
+  line-height: 1.9;
   white-space: pre-wrap;
-  line-height: 1.85;
-  max-width: 72ch;
-  margin: 24px auto 0;
+  overflow-wrap: anywhere;
+}
+.reader-text > p {
+  margin: 0 0 1.1em;
+  color: var(--ink);
+}
+.reader-text > .web-source-heading {
+  margin: 1.45em 0 .5em;
+  font-size: 1.22em;
+  line-height: 1.45;
+}
+.topic-catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  list-style: none;
+  gap: 12px;
+  padding: 0;
+  margin: 22px 0 0;
+}
+.topic-catalog li,
+.topic-overview {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.topic-catalog h3 {
+  margin: 0 0 8px;
+}
+.topic-catalog h3 a,
+.topic-actions,
+.topic-subfolders {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.topic-question-link {
+  font-weight: 650;
+  background: var(--pale);
+}
+.topic-overview {
+  display: grid;
+  gap: 10px;
+  margin-block-end: 14px;
 }
 /* 来源定位可用键盘复核，目录和 AI 输出沿用详情区的边框与排版。 */
 .web-reader-body [tabindex]:focus-visible {
@@ -929,6 +1001,45 @@ dialog.resource-reader-dialog {
   width: min(880px, calc(100vw - 24px));
   max-height: calc(100dvh - 32px);
   overflow: auto;
+}
+/* 阅读模式为正文和目录留出空间，其余资料操作沿用详情宽度。 */
+dialog.resource-reader-dialog:has(.reading-view) {
+  width: min(1100px, calc(100vw - 24px));
+}
+.reader-columns .web-source-outline {
+  margin: 0 0 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  background: var(--subtle);
+}
+.reader-columns .web-source-outline summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.reader-columns .web-source-outline ul {
+  list-style: none;
+  padding: 0;
+  max-height: min(56vh, 480px);
+  overflow: auto;
+}
+.reader-columns .web-source-outline button {
+  border: none;
+  background: transparent;
+  width: 100%;
+  justify-content: flex-start;
+}
+@media (min-width: 1050px) {
+  .reader-columns.has-outline {
+    display: grid;
+    grid-template-columns: minmax(0, 210px) minmax(0, 1fr);
+    gap: clamp(18px, 3vw, 40px);
+  }
+  .reader-columns .web-source-outline {
+    position: sticky;
+    top: 100px;
+    align-self: start;
+  }
 }
 .resource-meta {
   color: var(--muted);

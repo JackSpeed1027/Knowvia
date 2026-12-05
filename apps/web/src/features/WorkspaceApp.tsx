@@ -175,10 +175,6 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
         <div className="content real-workspace">
           <header>
             <h1>{title}</h1>
-            {page === "folders" && folder && <div className="bar">
-              <a className="note-action" href={`#/topic/${folder.id}`}>专题问答</a>
-              <a className="note-action" href={`#/notes/in-topic/${folder.id}`}>专题笔记</a>
-            </div>}
             {!["settings", "notes", "source", "search", "resource", "topic", "topic-source"].includes(page) &&
               <button type="button" className="primary" onClick={() => { setNotice(""); setImporting(true); }}>收藏网页</button>}
           </header>
@@ -206,10 +202,25 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
               paragraph={Number(sourceParagraph)} noteId={sourceNoteId} />
             : page === "question" ? <NoteSource key={path} api={api} resourceId={folderId ?? ""} questionId={sourceVersion} />
             : showResources ? (
+            <>
+            {page === "folders" && folder && <section className="topic-overview" aria-label="专题导航">
+              <nav aria-label="专题位置">
+                <a href="#/folders">我的专题</a>
+                {folderAncestors(folder, folders).map((parent) => <span key={parent.id}> / <a href={`#/folders/${parent.id}`}>{parent.name}</a></span>)}
+                <span aria-current="page"> / {folder.name}</span>
+              </nav>
+              <TopicActions id={folder.id} />
+              {folders.some((entry) => entry.parentId === folder.id) && <div className="topic-subfolders">
+                <span className="resource-meta">子专题</span>
+                {folders.filter((entry) => entry.parentId === folder.id).map((child) =>
+                  <a key={child.id} href={`#/folders/${child.id}`}>{child.name}</a>)}
+              </div>}
+            </section>}
             <WorkspaceResources key={path} api={api} view={page === "inbox" ? "inbox" : "resources"}
               folderId={page === "folders" ? folderId : undefined}
               initialTagId={page === "resources" ? folderId : undefined} folders={folders} tags={tags} revision={revision}
               onCount={setCount} onExpired={onSignedOut} />
+            </>
           ) : page === "folders" ? (
             <Catalog key="folders" kind="folders" api={api} folders={folders} tags={tags}
               onFolder={(created) => setFolders((previous) => [...previous, created])}
@@ -238,6 +249,29 @@ function WorkspaceView({ session, path, onSignedOut }: { session: AuthSession; p
         }} />}
     </>
   );
+}
+
+/** 目录和专题详情共享同一个问答入口。 */
+function TopicActions({ id }: { id: string }) {
+  return <div className="topic-actions">
+    <a className="note-action topic-question-link" href={`#/topic/${id}`}>专题问答</a>
+    <a className="note-action" href={`#/notes/in-topic/${id}`}>专题笔记</a>
+  </div>;
+}
+
+function folderAncestors(folder: FolderRecord, folders: FolderRecord[]) {
+  const ancestors: FolderRecord[] = [];
+  const seen = new Set([folder.id]);
+  let parentId = folder.parentId;
+  // 历史记录有缺失或循环时，仍能返回已知的专题层级。
+  while (parentId && !seen.has(parentId)) {
+    const parent = folders.find((item) => item.id === parentId);
+    if (!parent) break;
+    seen.add(parentId);
+    ancestors.unshift(parent);
+    parentId = parent.parentId;
+  }
+  return ancestors;
 }
 
 function Catalog({ kind, api, folders, tags, onFolder, onTag }: {
@@ -288,11 +322,13 @@ function Catalog({ kind, api, folders, tags, onFolder, onTag }: {
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert">{error}</p>}
       {showFolders ? (
-        folders.length ? <ul>{folders.map((item) => (
-          <li key={item.id}><a href={"#/folders/" + item.id}>{item.name}</a>
-            {item.parentId && <small> · 上级：{folders.find((entry) => entry.id === item.parentId)?.name}</small>}
+        folders.length ? <ul className="topic-catalog">{folders.map((item) => (
+          <li key={item.id}>
+            <h3><a href={`#/folders/${item.id}`}><Folder size={17} aria-hidden />{item.name}</a></h3>
+            {item.parentId && <p className="resource-meta">上级专题 · {folders.find((entry) => entry.id === item.parentId)?.name}</p>}
+            <TopicActions id={item.id} />
           </li>
-        ))}</ul> : <p>还没有专题。</p>
+        ))}</ul> : <p>还没有专题。创建专题后，可以归拢网页并使用专题问答。</p>
       ) : tags.length ? <ul>{tags.map((item) => (
         <li key={item.id}><a href={"#/resources/" + item.id}>{item.name}</a></li>
       ))}</ul> : <p>还没有标签。</p>}

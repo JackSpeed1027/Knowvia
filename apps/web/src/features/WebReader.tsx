@@ -198,9 +198,11 @@ export function WebReader({ api, resource, classifications, onEdit, initialSourc
   if (reading && readable) {
     return (
       <section className="web-reader reading-view" aria-label="网页正文">
-        <div className="bar"><button type="button" onClick={returnToOverview}>返回概览</button>{source}</div>
-        <h2 ref={readerTitle} tabIndex={-1}>{title}</h2>
-        <p className="resource-meta">{metadata}</p>
+        <header className="reader-heading">
+          <div className="bar"><button type="button" onClick={returnToOverview}>返回概览</button>{source}</div>
+          <h2 ref={readerTitle} tabIndex={-1}>{title}</h2>
+          <p className="resource-meta">{metadata}</p>
+        </header>
         <SourceArticle body={content.body ?? ""} headings={content.headings ?? []} id={paragraphId}
           onAsk={startQuestion} onCapture={(selected) => {
             if (!content.bodyVersion) return;
@@ -212,10 +214,9 @@ export function WebReader({ api, resource, classifications, onEdit, initialSourc
   }
 
   return (
-    <section className="web-reader" aria-label="资料概览">
+    <section className="web-reader resource-overview" aria-label="资料概览">
       <h2 ref={overviewTitle} tabIndex={-1}>{title}</h2>
       <p className="resource-meta">{metadata}{content?.kind === "product" ? " · 商品页" : ""}</p>
-      {content?.sourceDescription && <p><strong>原站简介</strong> · {content.sourceDescription}</p>}
       <div className="bar resource-overview-actions">
         {readable && <button type="button" className="primary" onClick={() => openParagraph(null)}>阅读全文</button>}
         {readable && <button type="button" onClick={() => startQuestion(selection)}>就这篇资料提问</button>}
@@ -227,6 +228,7 @@ export function WebReader({ api, resource, classifications, onEdit, initialSourc
           </button>
         )}
       </div>
+      {content?.sourceDescription && <p className="resource-description"><strong>原站简介</strong> · {content.sourceDescription}</p>}
       {classifications.length > 0 && (
         <ul className="resource-classifications" aria-label="当前分类">
           {classifications.map((name, index) => <li key={`${name}-${index}`}>{name}</li>)}
@@ -259,6 +261,8 @@ function SourceArticle({ body, headings, id, onAsk, onCapture }: {
   const article = useRef<HTMLElement>(null);
   const [selection, setSelection] = useState<QuestionSelection | null>(null);
   const [selectionHint, setSelectionHint] = useState("");
+  // 窄屏默认收起目录，桌面打开目录后仍保留完整的正文列。
+  const [outlineOpen, setOutlineOpen] = useState(() => window.matchMedia("(min-width: 1050px)").matches);
   useEffect(() => {
     function readSelection() {
       const native = window.getSelection();
@@ -303,19 +307,25 @@ function SourceArticle({ body, headings, id, onAsk, onCapture }: {
           ? `第 ${selection.paragraph} 段 · ${selection.text.slice(0, 42)}${selection.text.length > 42 ? "…" : ""}`
           : "选中同一段内的文字，可以保存摘录或提问。")}</small>
       </div>
+      <div className={outline.length ? "reader-columns has-outline" : "reader-columns"}>
       {outline.length > 0 && (
-        <nav className="web-source-outline" aria-label="原文目录">
-          <h3>原文目录</h3>
+        <details className="web-source-outline" open={outlineOpen} onToggle={(event) => setOutlineOpen(event.currentTarget.open)}>
+          <summary>原文目录</summary>
+          <nav aria-label="原文目录">
           <ul>{outline.map(({ anchor, text, level }) => (
             <li key={anchor} data-level={level}><button type="button" onClick={() =>
               document.getElementById(anchor)?.focus()}>{text}</button></li>
           ))}</ul>
-        </nav>
+          </nav>
+        </details>
       )}
+      <div className="reader-text">
       {paragraphs.map(({ anchor, number, text, level }) => level === undefined
         ? <p key={anchor} id={anchor} tabIndex={-1} data-source-paragraph={number}>{text}</p>
         : <p key={anchor} id={anchor} tabIndex={-1} data-source-paragraph={number} className="web-source-heading"
           role="heading" aria-level={Math.min(6, level + 2)}>{text}</p>)}
+      </div>
+      </div>
     </article>
   );
 }
