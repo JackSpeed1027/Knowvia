@@ -1,0 +1,59 @@
+/* 社区讨论沿用工作空间令牌，文件名和长评论在窄屏可换行。 */
+.resource-discussion {
+  margin-block: 18px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.resource-discussion summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.discussion-content {
+  display: grid;
+  gap: 10px;
+  margin-top: 10px;
+}
+.discussion-content p {
+  margin: 0;
+}
+.discussion-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px;
+}
+.discussion-toolbar label {
+  min-width: 0;
+  max-width: 100%;
+  display: grid;
+  gap: 4px;
+}
+.discussion-toolbar input,
+.discussion-toolbar select {
+  min-width: 0;
+  max-width: 100%;
+}
+.discussion-example pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.discussion-comments {
+  list-style: none;
+  padding: 0;
+  margin-block: 10px;
+}
+.discussion-comments li {
+  border-block-start: 1px solid var(--line);
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.discussion-comments li p {
+  color: var(--ink);
+  white-space: pre-wrap;
+}
+.discussion-comment-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}

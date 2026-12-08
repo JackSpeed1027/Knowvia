@@ -3,6 +3,7 @@ import { workspaceError, type LibraryApi, type QuestionSelection, type Resource,
 import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
 import { ResourceQuestionPanel } from "./ResourceQuestionPanel";
 import { SaveExcerptPanel } from "./SaveExcerptPanel";
+import { ResourceDiscussion } from "./ResourceDiscussion";
 
 const labels: Record<string, string> = {
   not_started: "尚未提取",
@@ -244,6 +245,7 @@ export function WebReader({ api, resource, classifications, onEdit, initialSourc
           bodyVersion={content.bodyVersion} hasOriginalOutline={Boolean(content.headings?.length)}
           onJump={openParagraph} onRefreshBody={() => setRefresh((value) => value + 1)} />
       )}
+      <ResourceDiscussion api={api.discussion} resourceId={resourceId} />
       <details className="resource-source">
         <summary>来源详情</summary>
         <p>{resource.url}</p>

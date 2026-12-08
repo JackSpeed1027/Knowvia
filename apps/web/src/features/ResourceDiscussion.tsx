@@ -1,0 +1,193 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { AuthRequestError } from "../services/authApi";
+import type { DiscussionApi, DiscussionComment, DiscussionSnapshot } from "../services/discussionApi";
+import "./resourceDiscussion.css";
+
+const coverage = { unknown: "未知范围", partial: "部分覆盖", complete: "声明完整覆盖" };
+const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+
+/** 展开后才读取评论快照，正文阅读与评论接口互不等待。 */
+export function ResourceDiscussion({ api, resourceId }: { api: DiscussionApi; resourceId: string }) {
+  const [opened, setOpened] = useState(false);
+  return <details className="resource-discussion" onToggle={(event) => {
+    if (event.currentTarget.open) setOpened(true);
+  }}>
+    <summary>社区讨论</summary>
+    {opened && <DiscussionContent key={resourceId} api={api} resourceId={resourceId} />}
+  </details>;
+}
+
+function DiscussionContent({ api, resourceId }: { api: DiscussionApi; resourceId: string }) {
+  const [snapshots, setSnapshots] = useState<DiscussionSnapshot[]>([]);
+  const [selected, setSelected] = useState<DiscussionSnapshot>();
+  const [next, setNext] = useState<string | null>(null);
+  const [ready, setReady] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [revision, setRevision] = useState(0);
+  const [file, setFile] = useState<File>();
+  const [importing, setImporting] = useState(false);
+  const [importError, setImportError] = useState("");
+  const [notice, setNotice] = useState("");
+  const submitting = useRef(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.snapshots(resourceId, undefined, controller.signal).then((page) => {
+      if (controller.signal.aborted) return;
+      setSnapshots(page.items);
+      setNext(page.nextCursor);
+      setSelected((previous) => previous ?? page.items[0]);
+      setReady(true);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setLoadError(readError(failure));
+    });
+    return () => controller.abort();
+  }, [api, resourceId, revision]);
+
+  async function loadOlder() {
+    if (!next || loading) return;
+    setLoading(true);
+    setLoadError("");
+    try {
+      const page = await api.snapshots(resourceId, next);
+      setSnapshots((previous) => [...previous, ...page.items.filter((item) => !previous.some(({ id }) => id === item.id))]);
+      setNext(page.nextCursor);
+    } catch (failure) {
+      setLoadError(readError(failure));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function importFile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!file || submitting.current) return;
+    submitting.current = true;
+    setImporting(true);
+    setImportError("");
+    setNotice("");
+    try {
+      const { snapshot, reused } = await api.importSnapshot(resourceId, file);
+      // 保留服务器返回的历史快照选中项，即使它不在最近一页。
+      setSelected(snapshot);
+      setFile(undefined);
+      if (fileInput.current) fileInput.current.value = "";
+      setNotice(reused ? "已打开相同内容的快照。" : `已导入 ${snapshot.commentCount} 条评论和回复。`);
+      setLoadError("");
+      setRevision((previous) => previous + 1);
+    } catch (failure) {
+      setImportError(importMessage(failure));
+    } finally {
+      submitting.current = false;
+      setImporting(false);
+    }
+  }
+
+  const choices = selected && !snapshots.some(({ id }) => id === selected.id) ? [selected, ...snapshots] : snapshots;
+  return <div className="discussion-content">
+    <p className="resource-meta">评论和回复反映社区观点。可导入你有权使用的 JSON 快照。</p>
+    <form className="discussion-toolbar" onSubmit={importFile}>
+      <label>评论快照 JSON
+        <input ref={fileInput} type="file" accept=".json,application/json" disabled={importing} onChange={(event) => {
+          setFile(event.currentTarget.files?.[0]);
+          setImportError("");
+          setNotice("");
+        }} />
+      </label>
+      <button type="submit" disabled={!file || importing}>{importing ? "正在导入…" : "导入评论快照"}</button>
+    </form>
+    <details className="discussion-example">
+      <summary>查看 JSON 格式</summary>
+      <pre>{JSON.stringify({ source: "示例论坛", coverage: "partial", comments: [
+        { id: "c1", text: "原始评论" }, { id: "c2", parentId: "c1", text: "回复" },
+      ] }, null, 2)}</pre>
+      <p className="resource-meta">最多 2 MiB、2,000 条评论和回复。</p>
+    </details>
+    {notice && <p role="status">{notice}</p>}
+    {importError && <p role="alert">{importError}</p>}
+    {!ready && !loadError && <p role="status">正在读取快照…</p>}
+    {loadError && <p role="alert">{loadError} <button type="button" onClick={() => {
+      setLoadError("");
+      setRevision((previous) => previous + 1);
+    }}>重试读取</button></p>}
+    {ready && choices.length === 0 && <p className="resource-meta">这条资料还没有评论快照。</p>}
+    {choices.length > 0 && <div className="discussion-toolbar">
+      <label>讨论快照
+        <select value={selected?.id ?? ""} onChange={(event) => setSelected(choices.find(({ id }) => id === event.target.value))}>
+          {choices.map((snapshot) => <option key={snapshot.id} value={snapshot.id}>
+            {snapshot.source} · {date.format(new Date(snapshot.importedAt))} · {snapshot.commentCount} 条
+          </option>)}
+        </select>
+      </label>
+      {next && <button type="button" disabled={loading} onClick={() => void loadOlder()}>
+        {loading ? "正在读取…" : "加载更早的快照"}
+      </button>}
+    </div>}
+    {selected && <SnapshotComments key={selected.id} api={api} resourceId={resourceId} snapshot={selected} />}
+  </div>;
+}
+
+function SnapshotComments({ api, resourceId, snapshot }: {
+  api: DiscussionApi; resourceId: string; snapshot: DiscussionSnapshot;
+}) {
+  const [comments, setComments] = useState<DiscussionComment[]>([]);
+  const [next, setNext] = useState<number | null>(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [cursor, setCursor] = useState({ after: 0 });
+  useEffect(() => {
+    const controller = new AbortController();
+    api.comments(resourceId, snapshot.id, cursor.after, controller.signal).then((page) => {
+      if (controller.signal.aborted) return;
+      setComments((previous) => cursor.after === 0 ? page.items : [...previous, ...page.items]);
+      setNext(page.nextCursor);
+      setLoading(false);
+    }).catch((failure: unknown) => {
+      if (controller.signal.aborted) return;
+      setError(readError(failure));
+      setLoading(false);
+    });
+    return () => controller.abort();
+  }, [api, cursor, resourceId, snapshot.id]);
+
+  function readPage(after: number) {
+    setError("");
+    setLoading(true);
+    setCursor({ after });
+  }
+
+  return <section aria-label="快照原始评论">
+    <p className="resource-meta">快照共 {snapshot.commentCount} 条评论和回复 · {coverage[snapshot.coverage]}</p>
+    <ul className="discussion-comments">
+      {comments.map((comment) => <li key={comment.position}>
+        <div className="discussion-comment-meta">
+          <strong>{comment.author ?? "未提供作者"}</strong>
+          <span className="resource-meta">评论 {comment.id}{comment.parentId && ` · 回复 ${comment.parentId}`}</span>
+        </div>
+        <p>{comment.text}</p>
+        {comment.url && <a href={comment.url} target="_blank" rel="noreferrer">查看原评论 ↗</a>}
+      </li>)}
+    </ul>
+    {error ? <p role="alert">{error} <button type="button" onClick={() => readPage(cursor.after)}>重试评论</button></p>
+      : (loading || comments.length === 0) ? <p role="status">正在读取评论…</p>
+        : next !== null && <button type="button" onClick={() => readPage(next)}>加载更多评论</button>}
+  </section>;
+}
+
+function readError(failure: unknown) {
+  return failure instanceof AuthRequestError && failure.status === 401 ? "登录状态已失效，请重新登录。"
+    : "暂时无法读取社区讨论，请重试。";
+}
+
+function importMessage(failure: unknown) {
+  if (failure instanceof SyntaxError) return "请选择有效的 JSON 文件。";
+  if (failure instanceof AuthRequestError) {
+    if (failure.status === 413) return "文件超过 2 MiB，请拆成较小的快照后重试。";
+    if (failure.status === 400) return "快照未通过校验，请检查必填项、评论 ID、回复关系和条数。";
+    if (failure.status === 401) return "登录状态已失效，请重新登录。";
+    if (failure.status === 404) return "资料暂不可用，请返回列表后重新打开。";
+  }
+  return "暂时无法确认导入结果，可选择同一文件重试。";
+}

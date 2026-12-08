@@ -1,5 +1,6 @@
 import { AuthRequestError, request, writeRequest } from "./authApi";
 import { workspaceNoteApi } from "./noteApi";
+import { discussionApi } from "./discussionApi";
 
 export type LibraryApi = ReturnType<typeof libraryApi>;
 
@@ -101,6 +102,7 @@ export function libraryApi(workspaceId: string) {
 
   return {
     notes: workspaceNoteApi(workspaceId),
+    discussion: discussionApi(workspaceId),
     search: async (q: string, type: SearchFilter, signal: AbortSignal): Promise<SearchResults> => {
       const params = new URLSearchParams({ q, type });
       return (await request(`${base}/search?${params}`, { signal })).json();
