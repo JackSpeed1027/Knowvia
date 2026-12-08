@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthRequestError } from "../services/authApi";
-import type { DiscussionApi, DiscussionComment, DiscussionPreparation, DiscussionSnapshot } from "../services/discussionApi";
+import type { DiscussionApi, DiscussionCapability, DiscussionComment, DiscussionPreparation, DiscussionSnapshot } from "../services/discussionApi";
 import "./resourceDiscussion.css";
 
 const coverage = { unknown: "未知范围", partial: "部分覆盖", complete: "声明完整覆盖" };
@@ -33,8 +33,23 @@ function DiscussionContent({ api, resourceId }: { api: DiscussionApi; resourceId
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState("");
   const [notice, setNotice] = useState("");
+  const [capability, setCapability] = useState<DiscussionCapability>();
+  const [capabilityError, setCapabilityError] = useState("");
+  const [fetching, setFetching] = useState(false);
+  const [fetchError, setFetchError] = useState("");
+  const [capabilityRevision, setCapabilityRevision] = useState(0);
   const submitting = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.capability(resourceId, controller.signal).then((value) => {
+      if (!controller.signal.aborted) setCapability(value);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setCapabilityError(readError(failure));
+    });
+    return () => controller.abort();
+  }, [api, resourceId, capabilityRevision]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -89,18 +104,60 @@ function DiscussionContent({ api, resourceId }: { api: DiscussionApi; resourceId
     }
   }
 
+  async function fetchSnapshot() {
+    if (submitting.current || !capability?.available) return;
+    submitting.current = true;
+    setFetching(true);
+    setFetchError("");
+    setNotice("");
+    try {
+      const { snapshot, reused, more, skipped } = await api.fetchSnapshot(resourceId);
+      if (!snapshot) {
+        setNotice(skipped || more ? "本次读取的第一页没有可保存的评论。" : "公开接口未返回评论。");
+        return;
+      }
+      // 自动获取经服务端落库并完成本地预览，复用现有列表、分页和历史选择。
+      setSelected(snapshot);
+      setLoadError("");
+      setRevision((previous) => previous + 1);
+      const message = reused ? "已打开相同内容的快照。" : `已获取 ${snapshot.commentCount} 条公开评论。`;
+      setNotice(message + (more ? "本次仅获取第一页。" : "") + (skipped ? `有 ${skipped} 条空白或过长评论未入库。` : ""));
+    } catch (failure) {
+      const status = failure instanceof AuthRequestError ? failure.status : 0;
+      setFetchError(status === 429 ? "GitHub 公开接口暂时限流，请稍后再试。"
+        : status === 404 ? "该 Issue 暂无法通过公开接口读取，可以打开原网页确认。"
+          : status === 504 ? "读取 GitHub 评论超时，可以重试。" : readError(failure));
+    } finally {
+      submitting.current = false;
+      setFetching(false);
+    }
+  }
+
   const choices = selected && !snapshots.some(({ id }) => id === selected.id) ? [selected, ...snapshots] : snapshots;
   return <div className="discussion-content">
-    <p className="resource-meta">评论和回复反映社区观点。可导入你有权使用的 JSON 快照。</p>
+    <p className="resource-meta">评论和回复反映社区观点。</p>
+    {capability?.available && <div className="discussion-toolbar">
+      <button className="primary" type="button" disabled={fetching || importing} onClick={() => void fetchSnapshot()}>
+        {fetching ? "正在获取评论…" : "获取公开评论"}
+      </button>
+      <span className="resource-meta">从 GitHub 读取第一页，最多 50 条，并生成本地清洗预览。</span>
+    </div>}
+    {capability?.source === "bilibili_unavailable" && <p className="resource-meta">该 B 站链接暂无已接入的评论接口，可打开原站查看讨论。</p>}
+    {capability?.source === "unsupported" && <p className="resource-meta">这个来源暂无自动获取接口，可导入你有权使用的评论快照。</p>}
+    {capabilityError && <p role="alert">{capabilityError} <button type="button" onClick={() => {
+      setCapabilityError("");
+      setCapabilityRevision((previous) => previous + 1);
+    }}>重试检查来源</button></p>}
+    {fetchError && <p role="alert">{fetchError}</p>}
     <form className="discussion-toolbar" onSubmit={importFile}>
       <label>评论快照 JSON
-        <input ref={fileInput} type="file" accept=".json,application/json" disabled={importing} onChange={(event) => {
+        <input ref={fileInput} type="file" accept=".json,application/json" disabled={importing || fetching} onChange={(event) => {
           setFile(event.currentTarget.files?.[0]);
           setImportError("");
           setNotice("");
         }} />
       </label>
-      <button type="submit" disabled={!file || importing}>{importing ? "正在导入…" : "导入评论快照"}</button>
+      <button type="submit" disabled={!file || importing || fetching}>{importing ? "正在导入…" : "导入评论快照"}</button>
     </form>
     <details className="discussion-example">
       <summary>查看 JSON 格式</summary>
@@ -129,7 +186,7 @@ function DiscussionContent({ api, resourceId }: { api: DiscussionApi; resourceId
         {loading ? "正在读取…" : "加载更早的快照"}
       </button>}
     </div>}
-    {selected && <SnapshotComments key={selected.id} api={api} resourceId={resourceId} snapshot={selected} />}
+    {selected && <SnapshotComments key={`${selected.id}.${revision}`} api={api} resourceId={resourceId} snapshot={selected} />}
   </div>;
 }
 

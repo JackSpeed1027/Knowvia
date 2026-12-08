@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.util.UUID;
 
 import com.knowvia.core.discussion.DiscussionSnapshots;
+import com.knowvia.core.discussion.DiscussionAcquisition;
 import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.http.MediaType;
 import org.springframework.security.core.Authentication;
@@ -15,10 +16,22 @@ import org.springframework.web.bind.annotation.*;
 class DiscussionSnapshotController {
     private final LibraryService library;
     private final DiscussionSnapshots discussions;
+    private final DiscussionAcquisition acquisition;
 
-    DiscussionSnapshotController(LibraryService library, DiscussionSnapshots discussions) {
+    DiscussionSnapshotController(LibraryService library, DiscussionSnapshots discussions, DiscussionAcquisition acquisition) {
         this.library = library;
         this.discussions = discussions;
+        this.acquisition = acquisition;
+    }
+
+    @GetMapping("/capability")
+    DiscussionAcquisition.Capability capability(@PathVariable UUID space, @PathVariable UUID resource, Authentication auth) {
+        return acquisition.capability(library.detail(space, auth.getName(), resource).resource().url());
+    }
+
+    @PostMapping("/fetch")
+    DiscussionAcquisition.Result fetch(@PathVariable UUID space, @PathVariable UUID resource, Authentication auth) {
+        return acquisition.fetch(space, resource, library.detail(space, auth.getName(), resource).resource().url());
     }
 
     @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)

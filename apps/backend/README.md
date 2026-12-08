@@ -171,6 +171,8 @@ V8 增加 `web_content.headings` 和 `reading_assistance`。新提取的文章�
 | 操作 | 请求及结果 |
 |---|---|
 | 导入 | `POST`，`Content-Type: application/json`。返回 `{snapshot, reused}`，相同内容复用同一资料下的已有快照。 |
+| 查询自动获取能力 | `GET /capability`。按已保存链接返回 `{available, source}`。 |
+| 获取公开评论 | `POST /fetch`。公开 GitHub Issue 读取第一页，最多 50 条，并生成本地清洗预览。结果包含 `snapshot`、`reused`、`more` 和 `skipped`。无可保存的评论时 `snapshot` 为空。 |
 | 列出快照 | `GET ?limit=50&before={id}`，首次可省略 `before`。按首次导入时间倒序，返回 `{items, nextCursor}`。 |
 | 分页读取评论 | `GET /{snapshotId}/comments?limit=50&after=0`。按首次导入顺序返回 `{items, nextCursor}`。 |
 | 读取清洗预览 | `GET /{snapshotId}/preparation`。返回 `{report}`，首次生成前 `report` 为空。 |
@@ -190,3 +192,5 @@ V8 增加 `web_content.headings` 和 `reading_assistance`。新提取的文章�
 单次请求上限为 2 MiB，包含 1 至 2000 条评论，单条正文最多 10,000 个 UTF-16 单元。来源、评论 ID 和正文必填。覆盖可填 `unknown`（默认）、`partial` 或 `complete`，是导入者的声明，服务端另行返回实际保存数量。部分和未知覆盖允许父评论未包含在快照，完整覆盖要求父评论同批提供。重复 ID、循环引用和非法链接会拒绝整批。分页大小为 1 至 100，`nextCursor` 为空表示已读完。
 
 清洗预览从本地 PostgreSQL 读取快照，返回评论与回复数量、按来源 ID 记录的排除原因，以及全部保留材料的 Token 区间。区间包含正文、引用标识及记录开销，是按字符类型计算的启发式估算。生成预览的模型调用量为零。
+
+自动获取复用 GitHub 官方评论 REST API 和项目现有 Apache HttpClient。请求固定发往 GitHub API，遵守公开请求限流。公开 Issue 支持普通评论，Pull Request 行内评审、私有仓库和 B 站字幕或评论属于其他渠道。已核对的 B 站开放平台能力包含授权账号稿件和评论数；普通收藏链接的评论、字幕渠道待验证。[GitHub 评论 API](https://docs.github.com/en/rest/issues/comments#list-issue-comments) · [B 站开放平台](https://open.bilibili.com/doc)

@@ -16,6 +16,7 @@ export type DiscussionPreparation = {
   exclusions: { commentId: string; reason: string }[];
   estimate: { textCharacters: number; lowerTokens: number; upperTokens: number };
 };
+export type DiscussionCapability = { available: boolean; source: "github_issue" | "bilibili_unavailable" | "unsupported" };
 
 /** 沿用工作空间会话和 CSRF，评论正文只发送到本站快照接口。 */
 export function discussionApi(workspaceId: string) {
@@ -24,6 +25,13 @@ export function discussionApi(workspaceId: string) {
     return (await request(url, { signal })).json();
   }
   return {
+    capability: (resource: string, signal?: AbortSignal) =>
+      read<DiscussionCapability>(`${path(resource)}/capability`, signal),
+    async fetchSnapshot(resource: string): Promise<{
+      snapshot: DiscussionSnapshot | null; reused: boolean; more: boolean; skipped: number;
+    }> {
+      return (await writeRequest(`${path(resource)}/fetch`, "POST")).json();
+    },
     snapshots: (resource: string, before?: string, signal?: AbortSignal) =>
       read<{ items: DiscussionSnapshot[]; nextCursor: string | null }>(
         `${path(resource)}${before ? "?" + new URLSearchParams({ before }) : ""}`, signal),

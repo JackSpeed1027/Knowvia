@@ -101,7 +101,7 @@ public class DiscussionSnapshots {
         return json.readValue(report, DiscussionPreparation.Report.class);
     }
 
-    private static Import checked(Import input) {
+    static Import checked(Import input) {
         if (input == null || !validText(input.source(), 120) || input.comments() == null
                 || input.comments().isEmpty() || input.comments().size() > MAX_COMMENTS) {
             throw bad("请填写来源并提供 1 至 2000 条评论");

@@ -382,6 +382,11 @@ class AuthFlowIT {
     private void verifyDiscussionSnapshots(Client alice, Client bob, String own, String other,
                                            String resourceId, String otherResource) throws Exception {
         String path = own + "/resources/" + resourceId + "/discussion-snapshots";
+        // 自动获取与手动导入使用相同授权。普通网页查询能力时不访问外站。
+        assertThat(json.readTree(alice.get(path + "/capability").body()).path("source").asString()).isEqualTo("unsupported");
+        assertThat(alice.post(path + "/fetch", "", true).statusCode()).isEqualTo(409);
+        assertThat(bob.get(path + "/capability").statusCode()).isEqualTo(404);
+        assertThat(bob.post(path + "/fetch", "", true).statusCode()).isEqualTo(404);
         String input = """
                 {"source":"论坛","coverage":"complete","comments":[
                     {"id":"reply","parentId":"root","text":"  短回复  "},
