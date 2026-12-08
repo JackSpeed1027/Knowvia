@@ -1,0 +1,46 @@
+package com.knowvia.core.library;
+
+import java.io.IOException;
+import java.util.UUID;
+
+import com.knowvia.core.discussion.DiscussionSnapshots;
+import jakarta.servlet.http.HttpServletRequest;
+import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.*;
+
+/** 讨论接口与现有资料详情共用空间、资料和会话授权。 */
+@RestController
+@RequestMapping("/api/v1/workspaces/{space}/resources/{resource}/discussion-snapshots")
+class DiscussionSnapshotController {
+    private final LibraryService library;
+    private final DiscussionSnapshots discussions;
+
+    DiscussionSnapshotController(LibraryService library, DiscussionSnapshots discussions) {
+        this.library = library;
+        this.discussions = discussions;
+    }
+
+    @PostMapping(consumes = MediaType.APPLICATION_JSON_VALUE)
+    DiscussionSnapshots.ImportResult importSnapshot(@PathVariable UUID space, @PathVariable UUID resource,
+                                                      HttpServletRequest request, Authentication auth) throws IOException {
+        library.requireResource(space, auth.getName(), resource);
+        return discussions.save(space, resource, discussions.readImport(request.getInputStream()));
+    }
+
+    @GetMapping
+    DiscussionSnapshots.SnapshotPage list(@PathVariable UUID space, @PathVariable UUID resource,
+                                            @RequestParam(required = false) UUID before,
+                                            @RequestParam(defaultValue = "50") int limit, Authentication auth) {
+        library.requireResource(space, auth.getName(), resource);
+        return discussions.list(space, resource, before, limit);
+    }
+
+    @GetMapping("/{snapshot}/comments")
+    DiscussionSnapshots.CommentPage comments(@PathVariable UUID space, @PathVariable UUID resource,
+                                             @PathVariable UUID snapshot, @RequestParam(defaultValue = "0") int after,
+                                             @RequestParam(defaultValue = "50") int limit, Authentication auth) {
+        library.requireResource(space, auth.getName(), resource);
+        return discussions.comments(space, resource, snapshot, after, limit);
+    }
+}

@@ -375,6 +375,55 @@ class AuthFlowIT {
         assertThat(historical.path("quote").asString()).isEqualTo("第一段");
         verifyWorkspaceSearch(alice, bob, own, other, resourceId, questionNote);
         verifyTopicQuestion(alice, bob, own, folder, resourceId, bobResourceId, jdbc);
+        verifyDiscussionSnapshots(alice, bob, own, other, resourceId, bobResourceId);
+    }
+
+    /** 用户提供的评论独立落库，跨账号和跨资料均无法读取，导入失败不落半份快照。 */
+    private void verifyDiscussionSnapshots(Client alice, Client bob, String own, String other,
+                                           String resourceId, String otherResource) throws Exception {
+        String path = own + "/resources/" + resourceId + "/discussion-snapshots";
+        String input = """
+                {"source":"论坛","coverage":"complete","comments":[
+                    {"id":"reply","parentId":"root","text":"  短回复  "},
+                    {"id":"root","text":"讨论正文","author":"访客","url":"https://example.test/#root"}]}
+                """;
+        var imported = alice.post(path, input, true);
+        assertThat(imported.statusCode()).isEqualTo(200);
+        var saved = json.readTree(imported.body());
+        assertThat(saved.path("reused").asBoolean()).isFalse();
+        assertThat(saved.path("snapshot").path("commentCount").asInt()).isEqualTo(2);
+        String id = saved.path("snapshot").path("id").asString();
+        assertThat(alice.post(path, input, true).statusCode()).isEqualTo(200);
+        var duplicate = json.readTree(alice.post(path, input, true).body());
+        assertThat(duplicate.path("reused").asBoolean()).isTrue();
+        assertThat(duplicate.path("snapshot").path("id").asString()).isEqualTo(id);
+
+        String comments = path + "/" + id + "/comments";
+        var firstPage = json.readTree(alice.get(comments + "?limit=1").body());
+        assertThat(firstPage.path("items").path(0).path("parentId").asString()).isEqualTo("root");
+        assertThat(firstPage.path("items").path(0).path("text").asString()).isEqualTo("  短回复  ");
+        var secondPage = json.readTree(alice.get(comments + "?after=" + firstPage.path("nextCursor").asInt()).body());
+        assertThat(secondPage.path("items").path(0).path("id").asString()).isEqualTo("root");
+        assertThat(secondPage.path("nextCursor").isNull()).isTrue();
+        assertThat(bob.get(comments).statusCode()).isEqualTo(404);
+        String bobPath = other + "/resources/" + otherResource + "/discussion-snapshots";
+        assertThat(bob.get(bobPath + "/" + id + "/comments").statusCode()).isEqualTo(404);
+        assertThat(bob.post(path, input, true).statusCode()).isEqualTo(404);
+        assertThat(alice.post(path, input.replace("\"parentId\":\"root\"", "\"parentId\":\"reply\""), true)
+                .statusCode()).isEqualTo(400);
+        assertThat(alice.post(path, input.replace("https://example.test/#root", "javascript:alert(1)"), true)
+                .statusCode()).isEqualTo(400);
+        assertThat(json.readTree(alice.get(path).body()).path("items").size()).isEqualTo(1);
+        assertThat(search(alice, own, "讨论正文", "all").size()).isZero();
+
+        var next = alice.post(path, input.replace("讨论正文", "新一版正文"), true);
+        assertThat(next.statusCode()).isEqualTo(200);
+        var newer = json.readTree(alice.get(path + "?limit=1").body());
+        assertThat(newer.path("items").path(0).path("id").asString()).isNotEqualTo(id);
+        var older = json.readTree(alice.get(path + "?before=" + newer.path("nextCursor").asString()).body());
+        assertThat(older.path("items").path(0).path("id").asString()).isEqualTo(id);
+        assertThat(json.readTree(alice.get(comments + "?after=1").body()).path("items").path(0).path("text").asString())
+                .isEqualTo("讨论正文");
     }
 
     /** 执行真正的后台任务，核对专题范围、重复提交和两个来源的证据。 */

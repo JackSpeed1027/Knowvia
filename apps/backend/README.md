@@ -163,3 +163,26 @@ $env:KNOWVIA_MODEL_API_KEY = Read-Host 'DeepSeek API Key' -MaskInput
 打开已提取的文章，在资料详情点「生成阅读辅助」，等待梗概和重点。点击重点旁的段落入口，核对阅读视图中的定位。刷新后重新打开资料可复用结果。同一版正文最多领取三次，首次失败后可手动重试。正文较长时标明结果只覆盖开头的部分文本，最多提交 24,000 个 Unicode 字符的正文。
 
 V8 增加 `web_content.headings` 和 `reading_assistance`。新提取的文章可使用原文目录。旧收藏仍可参与生成并按需使用 AI 阅读导航。接口 `GET /api/v1/workspaces/{workspaceId}/resources/{resourceId}/reading-assistance` 读取状态，同路径 `POST` 提交正文接口返回的 `{"bodyVersion":"..."}`，需要已认证会话及 CSRF 头。正文变化时返回 `409`，应重新读取正文再提交。
+
+## 评论快照导入与读取
+
+以下路径相对于 `/api/v1/workspaces/{workspaceId}/resources/{resourceId}/discussion-snapshots`。请求使用当前会话 Cookie，导入同时需要 CSRF 请求头。请提交你有权使用的评论数据。
+
+| 操作 | 请求及结果 |
+|---|---|
+| 导入 | `POST`，`Content-Type: application/json`。返回 `{snapshot, reused}`，相同内容复用同一资料下的已有快照。 |
+| 列出快照 | `GET ?limit=50&before={id}`，首次可省略 `before`。按首次导入时间倒序，返回 `{items, nextCursor}`。 |
+| 分页读取评论 | `GET /{snapshotId}/comments?limit=50&after=0`。按首次导入顺序返回 `{items, nextCursor}`。 |
+
+```json
+{
+  "source": "示例论坛",
+  "coverage": "partial",
+  "comments": [
+    {"id": "c1", "text": "一条原始评论", "author": "访客"},
+    {"id": "c2", "parentId": "c1", "text": "回复", "url": "https://example.test/topic#c2"}
+  ]
+}
+```
+
+单次请求上限为 2 MiB，包含 1 至 2000 条评论，单条正文最多 10,000 个 UTF-16 单元。来源、评论 ID 和正文必填。覆盖可填 `unknown`（默认）、`partial` 或 `complete`，是导入者的声明，服务端另行返回实际保存数量。部分和未知覆盖允许父评论未包含在快照，完整覆盖要求父评论同批提供。重复 ID、循环引用和非法链接会拒绝整批。分页大小为 1 至 100，`nextCursor` 为空表示已读完。

@@ -84,12 +84,17 @@ class PostgresStartupIT {
         assertThat(tables).contains("app_user", "workspace", "email_verification_token", "spring_session",
                 "spring_session_attributes", "flyway_schema_history", "folder", "tag", "resource", "resource_folder", "resource_tag",
                 "web_content", "reading_assistance", "workspace_model_credential", "workspace_model_selection", "resource_question",
-                "workspace_note", "workspace_note_version", "workspace_note_excerpt", "topic_question");
+                "workspace_note", "workspace_note_version", "workspace_note_excerpt", "topic_question",
+                "discussion_snapshot", "discussion_comment");
         // 新旧数据库均按版本迁移，重复启动不会重建正文表。
-        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version in ('1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12', '13', '14', '15') and success")
+        var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version is not null and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(15);
+        assertThat(migrations).isEqualTo(16);
+        assertThat(jdbc.sql("""
+                SELECT col_description('discussion_comment'::regclass, attnum)
+                FROM pg_attribute WHERE attrelid='discussion_comment'::regclass AND attname='parent_source_id'
+                """).query(String.class).single()).contains("父评论");
         assertThat(jdbc.sql("""
                 SELECT col_description('workspace_note'::regclass, attnum)
                 FROM pg_attribute WHERE attrelid='workspace_note'::regclass AND attname='folder_id'
