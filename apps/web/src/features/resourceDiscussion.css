@@ -57,3 +57,12 @@
   flex-wrap: wrap;
   gap: 4px 10px;
 }
+.discussion-preparation {
+  display: grid;
+  justify-items: start;
+  gap: 6px;
+  padding: 10px 12px;
+  margin-block: 10px;
+  border-radius: var(--radius);
+  background: var(--subtle);
+}

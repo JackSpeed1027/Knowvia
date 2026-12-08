@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AuthRequestError } from "../services/authApi";
-import type { DiscussionApi, DiscussionComment, DiscussionSnapshot } from "../services/discussionApi";
+import type { DiscussionApi, DiscussionComment, DiscussionPreparation, DiscussionSnapshot } from "../services/discussionApi";
 import "./resourceDiscussion.css";
 
 const coverage = { unknown: "未知范围", partial: "部分覆盖", complete: "声明完整覆盖" };
 const date = new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" });
+const exclusionLabels: Record<string, string> = {
+  no_readable_text: "空白或纯表情", corrupted: "明显乱码", obvious_ad: "明显广告",
+  duplicate: "同讨论串重复", near_duplicate: "同讨论串近似重复",
+};
 
 /** 展开后才读取评论快照，正文阅读与评论接口互不等待。 */
 export function ResourceDiscussion({ api, resourceId }: { api: DiscussionApi; resourceId: string }) {
@@ -137,6 +141,35 @@ function SnapshotComments({ api, resourceId, snapshot }: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [cursor, setCursor] = useState({ after: 0 });
+  const [report, setReport] = useState<DiscussionPreparation>();
+  const [previewing, setPreviewing] = useState(false);
+  const [previewError, setPreviewError] = useState("");
+  const preparing = useRef(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    api.preparation(resourceId, snapshot.id, controller.signal).then(({ report: saved }) => {
+      if (!controller.signal.aborted && saved) setReport(saved);
+    }).catch((failure: unknown) => {
+      if (!controller.signal.aborted) setPreviewError(readError(failure));
+    });
+    return () => controller.abort();
+  }, [api, resourceId, snapshot.id]);
+
+  async function prepare() {
+    if (preparing.current) return;
+    preparing.current = true;
+    setPreviewing(true);
+    setPreviewError("");
+    try {
+      const { report: result } = await api.prepare(resourceId, snapshot.id);
+      setReport(result);
+    } catch (failure) {
+      setPreviewError(readError(failure));
+    } finally {
+      preparing.current = false;
+      setPreviewing(false);
+    }
+  }
   useEffect(() => {
     const controller = new AbortController();
     api.comments(resourceId, snapshot.id, cursor.after, controller.signal).then((page) => {
@@ -158,13 +191,34 @@ function SnapshotComments({ api, resourceId, snapshot }: {
     setCursor({ after });
   }
 
+  const excluded = new Map(report?.exclusions.map((item) => [item.commentId, item.reason]));
+  const counts = new Map<string, number>();
+  for (const reason of excluded.values()) counts.set(reason, (counts.get(reason) ?? 0) + 1);
   return <section aria-label="快照原始评论">
     <p className="resource-meta">快照共 {snapshot.commentCount} 条评论和回复 · {coverage[snapshot.coverage]}</p>
+    <section className="discussion-preparation" aria-label="清洗与用量预估">
+      {!report && <button type="button" disabled={previewing} onClick={() => void prepare()}>
+        {previewing ? "正在计算…" : "预览清洗与用量"}
+      </button>}
+      {previewError && !report && <p role="alert">{previewError}</p>}
+      {report && <div role="status">
+        <p><strong>清洗后保留 {report.eligible} / {report.total} 条</strong>，其中回复 {report.eligibleReplies} / {report.replies} 条。</p>
+        {counts.size > 0 && <p>排除原因 · {[...counts].map(([reason, count]) =>
+          `${exclusionLabels[reason] ?? "规则标记"} ${count} 条`).join("、")}</p>}
+        {report.eligible > 0
+          ? <p>全部保留材料估算 {report.estimate.lowerTokens.toLocaleString()}–{report.estimate.upperTokens.toLocaleString()} Token。</p>
+          : <p>没有可用于分析的评论材料。</p>}
+        <p className="resource-meta">本地估算包含正文和引用标识。正式分析预算取决于选区、模型及实际调用计划。</p>
+      </div>}
+    </section>
     <ul className="discussion-comments">
       {comments.map((comment) => <li key={comment.position}>
         <div className="discussion-comment-meta">
           <strong>{comment.author ?? "未提供作者"}</strong>
           <span className="resource-meta">评论 {comment.id}{comment.parentId && ` · 回复 ${comment.parentId}`}</span>
+          {excluded.has(comment.id) && <span className="resource-meta">
+            清洗排除 · {exclusionLabels[excluded.get(comment.id)!] ?? "规则标记"}
+          </span>}
         </div>
         <p>{comment.text}</p>
         {comment.url && <a href={comment.url} target="_blank" rel="noreferrer">查看原评论 ↗</a>}

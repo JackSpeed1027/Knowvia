@@ -399,6 +399,18 @@ class AuthFlowIT {
         assertThat(duplicate.path("snapshot").path("id").asString()).isEqualTo(id);
 
         String comments = path + "/" + id + "/comments";
+        String preparation = path + "/" + id + "/preparation";
+        assertThat(json.readTree(alice.get(preparation).body()).path("report").isNull()).isTrue();
+        assertThat(bob.post(preparation, "", true).statusCode()).isEqualTo(404);
+        assertThat(alice.post(preparation, "", false).statusCode()).isEqualTo(403);
+        var preview = alice.post(preparation, "", true);
+        assertThat(preview.statusCode()).isEqualTo(200);
+        var report = json.readTree(preview.body()).path("report");
+        assertThat(report.path("eligible").asInt()).isEqualTo(2);
+        assertThat(report.path("eligibleReplies").asInt()).isEqualTo(1);
+        assertThat(report.path("estimate").path("lowerTokens").asInt()).isPositive();
+        assertThat(alice.post(preparation, "", true).body()).isEqualTo(preview.body());
+        assertThat(alice.get(preparation).body()).isEqualTo(preview.body());
         var firstPage = json.readTree(alice.get(comments + "?limit=1").body());
         assertThat(firstPage.path("items").path(0).path("parentId").asString()).isEqualTo("root");
         assertThat(firstPage.path("items").path(0).path("text").asString()).isEqualTo("  短回复  ");

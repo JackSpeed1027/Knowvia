@@ -78,6 +78,29 @@ public class DiscussionSnapshots {
         return new CommentPage(items, rows.size() > limit ? items.getLast().position() : null);
     }
 
+    public PreparationState preparation(UUID space, UUID resource, UUID snapshot) {
+        if (!repository.exists(space, resource, snapshot)) throw missing();
+        return new PreparationState(repository.preparation(space, resource, snapshot, DiscussionPreparation.VERSION)
+                .map(this::decodePreparation).orElse(null));
+    }
+
+    public PreparationState prepare(UUID space, UUID resource, UUID snapshot) {
+        var previous = preparation(space, resource, snapshot);
+        if (previous.report() != null) return previous;
+        // 输入在导入时已限制大小。按原始位置计算，从数据库读取快照全量而非信任客户端数量。
+        var rows = repository.comments(space, resource, snapshot, 0, MAX_COMMENTS);
+        if (rows.isEmpty()) throw missing();
+        var report = DiscussionPreparation.prepare(rows);
+        String stored = repository.savePreparation(space, resource, snapshot, DiscussionPreparation.VERSION,
+                json.writeValueAsString(report)).orElseGet(() ->
+                    repository.preparation(space, resource, snapshot, DiscussionPreparation.VERSION).orElseThrow(DiscussionSnapshots::missing));
+        return new PreparationState(decodePreparation(stored));
+    }
+
+    private DiscussionPreparation.Report decodePreparation(String report) {
+        return json.readValue(report, DiscussionPreparation.Report.class);
+    }
+
     private static Import checked(Import input) {
         if (input == null || !validText(input.source(), 120) || input.comments() == null
                 || input.comments().isEmpty() || input.comments().size() > MAX_COMMENTS) {
@@ -162,4 +185,5 @@ public class DiscussionSnapshots {
     public record ImportResult(Snapshot snapshot, boolean reused) {}
     public record SnapshotPage(List<Snapshot> items, UUID nextCursor) {}
     public record CommentPage(List<Comment> items, Integer nextCursor) {}
+    public record PreparationState(DiscussionPreparation.Report report) {}
 }

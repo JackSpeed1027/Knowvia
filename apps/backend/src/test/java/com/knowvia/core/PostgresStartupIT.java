@@ -85,12 +85,16 @@ class PostgresStartupIT {
                 "spring_session_attributes", "flyway_schema_history", "folder", "tag", "resource", "resource_folder", "resource_tag",
                 "web_content", "reading_assistance", "workspace_model_credential", "workspace_model_selection", "resource_question",
                 "workspace_note", "workspace_note_version", "workspace_note_excerpt", "topic_question",
-                "discussion_snapshot", "discussion_comment");
+                "discussion_snapshot", "discussion_comment", "discussion_preparation");
         // 新旧数据库均按版本迁移，重复启动不会重建正文表。
         var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version is not null and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(16);
+        assertThat(migrations).isEqualTo(17);
+        assertThat(jdbc.sql("""
+                SELECT col_description('discussion_preparation'::regclass, attnum)
+                FROM pg_attribute WHERE attrelid='discussion_preparation'::regclass AND attname='report'
+                """).query(String.class).single()).contains("排除原因");
         assertThat(jdbc.sql("""
                 SELECT col_description('discussion_comment'::regclass, attnum)
                 FROM pg_attribute WHERE attrelid='discussion_comment'::regclass AND attname='parent_source_id'

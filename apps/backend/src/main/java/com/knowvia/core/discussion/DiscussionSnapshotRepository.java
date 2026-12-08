@@ -96,6 +96,25 @@ class DiscussionSnapshotRepository {
                         row.getString("body"), row.getString("author"), row.getString("source_url"))).list();
     }
 
+    Optional<String> preparation(UUID space, UUID resource, UUID snapshot, String version) {
+        return jdbc.sql("""
+                SELECT report FROM discussion_preparation
+                WHERE workspace_id=:space AND resource_id=:resource AND snapshot_id=:snapshot AND rules_version=:version
+                """).param("space", space).param("resource", resource).param("snapshot", snapshot)
+                .param("version", version).query(String.class).optional();
+    }
+
+    Optional<String> savePreparation(UUID space, UUID resource, UUID snapshot, String version, String report) {
+        // 同版本的并发报告由唯一键合并。只为仍在同一资料下的快照写入。
+        return jdbc.sql("""
+                INSERT INTO discussion_preparation(workspace_id,resource_id,snapshot_id,rules_version,report)
+                SELECT workspace_id,resource_id,id,:version,CAST(:report AS jsonb) FROM discussion_snapshot
+                WHERE workspace_id=:space AND resource_id=:resource AND id=:snapshot
+                ON CONFLICT DO NOTHING RETURNING report
+                """).param("space", space).param("resource", resource).param("snapshot", snapshot)
+                .param("version", version).param("report", report).query(String.class).optional();
+    }
+
     private Snapshot snapshot(ResultSet row, int index) throws SQLException {
         return new Snapshot(row.getObject("id", UUID.class), row.getString("source"), row.getString("coverage"),
                 row.getInt("comment_count"), row.getObject("imported_at", OffsetDateTime.class));

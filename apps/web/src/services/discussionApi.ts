@@ -11,6 +11,11 @@ export type DiscussionComment = {
 };
 
 export const MAX_DISCUSSION_FILE_SIZE = 2 * 1024 * 1024;
+export type DiscussionPreparation = {
+  rulesVersion: string; total: number; replies: number; eligible: number; eligibleReplies: number;
+  exclusions: { commentId: string; reason: string }[];
+  estimate: { textCharacters: number; lowerTokens: number; upperTokens: number };
+};
 
 /** 沿用工作空间会话和 CSRF，评论正文只发送到本站快照接口。 */
 export function discussionApi(workspaceId: string) {
@@ -25,6 +30,11 @@ export function discussionApi(workspaceId: string) {
     comments: (resource: string, snapshot: string, after: number, signal?: AbortSignal) =>
       read<{ items: DiscussionComment[]; nextCursor: number | null }>(
         `${path(resource)}/${snapshot}/comments?${new URLSearchParams({ after: String(after) })}`, signal),
+    preparation: (resource: string, snapshot: string, signal?: AbortSignal) =>
+      read<{ report: DiscussionPreparation | null }>(`${path(resource)}/${snapshot}/preparation`, signal),
+    async prepare(resource: string, snapshot: string): Promise<{ report: DiscussionPreparation }> {
+      return (await writeRequest(`${path(resource)}/${snapshot}/preparation`, "POST")).json();
+    },
     async importSnapshot(resource: string, file: File): Promise<{ snapshot: DiscussionSnapshot; reused: boolean }> {
       if (file.size > MAX_DISCUSSION_FILE_SIZE) throw new AuthRequestError(413);
       const data: unknown = JSON.parse(await file.text());

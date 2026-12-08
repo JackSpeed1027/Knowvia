@@ -43,4 +43,18 @@ class DiscussionSnapshotController {
         library.requireResource(space, auth.getName(), resource);
         return discussions.comments(space, resource, snapshot, after, limit);
     }
+
+    @GetMapping("/{snapshot}/preparation")
+    DiscussionSnapshots.PreparationState preparation(@PathVariable UUID space, @PathVariable UUID resource,
+                                                      @PathVariable UUID snapshot, Authentication auth) {
+        library.requireResource(space, auth.getName(), resource);
+        return discussions.preparation(space, resource, snapshot);
+    }
+
+    @PostMapping("/{snapshot}/preparation")
+    DiscussionSnapshots.PreparationState prepare(@PathVariable UUID space, @PathVariable UUID resource,
+                                                  @PathVariable UUID snapshot, Authentication auth) {
+        library.requireResource(space, auth.getName(), resource);
+        return discussions.prepare(space, resource, snapshot);
+    }
 }
