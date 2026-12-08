@@ -186,3 +186,35 @@ V8 增加 `web_content.headings` 和 `reading_assistance`。新提取的文章�
 ```
 
 单次请求上限为 2 MiB，包含 1 至 2000 条评论，单条正文最多 10,000 个 UTF-16 单元。来源、评论 ID 和正文必填。覆盖可填 `unknown`（默认）、`partial` 或 `complete`，是导入者的声明，服务端另行返回实际保存数量。部分和未知覆盖允许父评论未包含在快照，完整覆盖要求父评论同批提供。重复 ID、循环引用和非法链接会拒绝整批。分页大小为 1 至 100，`nextCursor` 为空表示已读完。
+
+## PostgreSQL Worker 并发与故障恢复验收
+
+对应 PRD §6.1。在分支的仓库根目录打开 PowerShell。按本页说明启动 PostgreSQL。若独立 worktree 没有 `infra/.env`，可从正在使用的主检出导入连接配置，凭据仅保存在当前 PowerShell 进程环境中。
+
+```powershell
+$configPath = 'D:/Work/Project/Knowvia/infra/.env'  # 换成本机正在使用的 Compose 配置
+Get-Content -LiteralPath $configPath | ForEach-Object {
+    if ($_ -match '^(POSTGRES_PORT|POSTGRES_DB|POSTGRES_USER|POSTGRES_PASSWORD|SMTP_HOST|SMTP_PORT)=(.*)$') {
+        [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2], 'Process')
+    }
+}
+$env:SPRING_CONFIG_ON_NOT_FOUND = 'ignore'
+```
+
+在同一 PowerShell 中运行。已有可用 `infra/.env` 的检出可以直接从这里开始。
+
+```powershell
+Set-Location apps/backend
+.\mvnw.cmd -B -Ppostgres-it '-Dit.test=TopicQuestionWorkerIT,WebContentWorkerIT' verify
+```
+
+每个用例通过 Flyway 创建并保留一个随机 `worker_it_*` schema。两个 Spring 应用上下文使用独立连接池，测试显式触发真实 Worker 轮询。测试只改动当次任务的租约时间来模拟过期。两个上下文运行在同一个 JVM。模型和网页下载使用可控返回值，专题引文校验与网页正文解析走现有代码。定向验收仅需 PostgreSQL。
+
+2026-12-08 在 Windows、Java 21.0.12.1 和 PostgreSQL 18.7 上实测，18 个单测与 2 个定向集成测试全部通过，无跳过。同日使用 PostgreSQL 和 Mailpit 运行完整的 `.\mvnw.cmd -B -Ppostgres-it verify`，18 个单测和 5 个集成测试全部通过，无跳过。
+
+| 用例 | 实测结果 |
+|---|---|
+| 专题问答 | 两个应用同时提交同一请求，仅一条任务。行锁持有期间跳过领取，租约仍有效时也不重复执行。到期后第二次领取生成新标识。旧模型答案在新 Worker 回写前返回，任务仍为 `running` 且没有答案。最终为 `ready`，只保留接管者的答案和两条已核验引文。 |
+| 网页提取 | 排队、提取中和完成后重发均复用同一任务。第二个 Worker 跳过已锁定或租约仍有效的任务。租约过期后，旧 Worker 的失败回写在接管前已被拒绝。第二次领取后成功保存两段正文，最终为 `ready`。 |
+
+在 `target/failsafe-reports` 查看两个 `*WorkerIT.txt` 的结果和 `TEST-*WorkerIT.xml` 中的 Flyway schema 名。上述定向实测使用的 schema 为 `worker_it_8413437750ab46a6a2ae5987de610247`（专题问答）和 `worker_it_43a0050204d1444b817348f10185b7f1`（网页提取）。
