@@ -14,13 +14,14 @@ function apiError(failure: unknown) {
 }
 
 /** 只在资料概览读取任务状态。离开时停止轮询，服务端任务继续运行。 */
-export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOriginalOutline, onJump, onRefreshBody }: {
+export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOriginalOutline, onJump, onRefreshBody, videoCitation }: {
   api: LibraryApi;
   resourceId: string;
   bodyVersion: string;
   hasOriginalOutline: boolean;
   onJump: (paragraph: number) => void;
   onRefreshBody: () => void;
+  videoCitation?: (paragraph: number) => { url: string; time: string } | undefined;
 }) {
   const [view, setView] = useState<ReadingAssistance>();
   const [refresh, setRefresh] = useState(0);
@@ -73,8 +74,8 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
   const coolingDown = Boolean(progress?.retryAt);
 
   return (
-    <section className="reading-assistance" aria-label="AI 阅读辅助">
-      <h3>AI 阅读辅助</h3>
+    <section className="reading-assistance" aria-label={videoCitation ? "视频摘要" : "AI 阅读辅助"}>
+      <h3>{videoCitation ? "视频摘要" : "AI 阅读辅助"}</h3>
       {!view && !error && <p role="status">正在读取生成状态…</p>}
       {view && !view.configured && <p>尚未配置模型。前往 <a href="#/settings">AI 模型设置</a> 保存密钥。</p>}
       {view && !matchingSource && (
@@ -103,21 +104,28 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
       )}
       {result && (
         <>
-          {result.partial && <p className="resource-meta">正文较长，本次结果覆盖正文开头的部分内容。</p>}
+          {result.partial && <p className="resource-meta">{videoCitation
+            ? "转录较长，本次摘要覆盖视频开头的部分内容。"
+            : "正文较长，本次结果覆盖正文开头的部分内容。"}</p>}
           <h4>梗概</h4>
-          <p>{result.summary}</p>
+          <p className="ai-summary">{result.summary}</p>
           <h4>重点</h4>
-          <ul>{result.points.map(({ text, paragraph }, index) => (
-            <li key={index}>{text}{canJump && (
-              <> <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button></>
-            )}</li>
-          ))}</ul>
+          <ul>{result.points.map(({ text, paragraph }, index) => {
+            const citation = canJump ? videoCitation?.(paragraph) : undefined;
+            return <li key={index}>{text}{citation
+              ? <> <a className="video-time-link" href={citation.url} target="_blank" rel="noreferrer">{citation.time} ↗</a></>
+              : canJump && !videoCitation && <> <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button></>
+            }</li>;
+          })}</ul>
           {!hasOriginalOutline && result.navigation.length > 0 && canJump && (
             <>
-              <h4>AI 阅读导航</h4>
-              <ul>{result.navigation.map(({ text, paragraph }, index) => (
-                <li key={index}><button type="button" onClick={() => onJump(paragraph)}>{text}</button></li>
-              ))}</ul>
+              <h4>{videoCitation ? "主题导航" : "AI 阅读导航"}</h4>
+              <ul>{result.navigation.map(({ text, paragraph }, index) => {
+                const citation = videoCitation?.(paragraph);
+                return <li key={index}>{citation
+                  ? <a className="video-time-link" href={citation.url} target="_blank" rel="noreferrer">{citation.time} · {text} ↗</a>
+                  : !videoCitation ? <button type="button" onClick={() => onJump(paragraph)}>{text}</button> : text}</li>;
+              })}</ul>
             </>
           )}
         </>

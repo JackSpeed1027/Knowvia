@@ -5,8 +5,8 @@ spring:
     scheduling:
       # 提取网页和调用模型可能同时阻塞，分别留出调度线程。
       pool:
-        # 正文提取、阅读辅助、单篇问答和专题问答各有独立的后台处理机会。
-        size: 4
+        # 视频转写、网页提取、阅读辅助、单篇问答和专题问答各有独立的后台处理机会。
+        size: 5
   session:
     timeout: 2h
     jdbc:
@@ -28,6 +28,11 @@ server:
         same-site: lax
 
 knowvia:
+  video:
+    # 通过部署配置选择带有已锁定依赖的本机 Python 环境；模型预先下载。
+    python: ${KNOWVIA_VIDEO_PYTHON:python}
+    script: ${KNOWVIA_VIDEO_SCRIPT:tools/bilibili/transcribe.py}
+    model: ${KNOWVIA_VIDEO_ASR_MODEL:small}
   model:
     # 预设地址由后端配置，以免网页传入任意目标。主密钥由部署端独立保管。
     vault-master-key: ${KNOWVIA_MODEL_MASTER_KEY:}

@@ -42,6 +42,14 @@ public class ReadingAssistanceService {
         return read(workspace, resource);
     }
 
+    /** 收藏视频即请求自动摘要。只有已发布的视频转录与当前工作空间配置可入队。 */
+    public void requestForVideo(UUID workspace, UUID resource, String version) {
+        var source = content.read(workspace, resource);
+        if (!"video".equals(source.kind()) || version == null || !version.equals(source.bodyVersion())) return;
+        var choice = model.choice(workspace);
+        if (choice != null) jobs.enqueue(workspace, resource, version, source.updatedAt(), choice);
+    }
+
     private View view(UUID workspace, UUID resource, String version) {
         var choice = model.choice(workspace);
         boolean configured = choice != null;

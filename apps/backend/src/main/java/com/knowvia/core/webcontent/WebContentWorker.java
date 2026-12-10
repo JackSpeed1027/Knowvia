@@ -24,7 +24,7 @@ class WebContentWorker {
     @Scheduled(fixedDelayString = "${knowvia.web-content.poll-delay-ms:2000}")
     void runOnce() {
         jobs.expireExhaustedClaims();
-        jobs.claim().ifPresent(this::extract);
+        jobs.claim(false).ifPresent(this::extract);
     }
 
     private void extract(WebContentRepository.Job job) {

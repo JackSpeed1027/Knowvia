@@ -1,0 +1,89 @@
+.video-reader {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+  max-inline-size: 1040px;
+}
+
+/* 独立资料页的通用眉标题只描述网页；视频卡片已有自己的来源标识。 */
+.resource-detail-page:has(.video-reader) .workspace-eyebrow { display: none; }
+
+.video-overview, .video-state, .video-transcript, .video-reader > .reading-assistance {
+  padding: clamp(16px, 4vw, 28px);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.video-overview {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 14px;
+}
+
+.video-overview-icon {
+  display: grid;
+  width: 42px;
+  aspect-ratio: 1;
+  place-items: center;
+  border-radius: 11px;
+  color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 12%, var(--surface));
+}
+
+.video-kicker, .video-description, .video-state p, .video-source-tag {
+  margin: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.video-kicker { font-size: .86rem; }
+.video-overview h2 { margin: 4px 0 8px; }
+.video-description { margin-top: 6px; line-height: 1.65; white-space: pre-line; }
+.video-actions, .video-source-tag { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.video-actions a { display: inline-flex; align-items: center; gap: 6px; }
+.video-source-tag { font-size: .88rem; }
+.video-state h3 { margin: 0 0 8px; }
+.video-state p { margin-block: 8px; }
+.video-elapsed { margin-inline-start: 10px; color: var(--muted); font-size: .86rem; }
+
+.video-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 0;
+}
+
+.video-steps li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  color: var(--muted);
+  font-size: .83rem;
+}
+
+.video-steps li[aria-current] { color: var(--brand); border-color: currentColor; }
+.video-spin { animation: video-spin 1.4s linear infinite; }
+@keyframes video-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .video-spin { animation: none; } }
+
+.video-transcript summary { cursor: pointer; font-weight: 650; }
+.video-transcript ol { margin: 8px 0; padding: 0; list-style: none; }
+.video-transcript li { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: start; padding: 9px 0; }
+.video-time-link { color: var(--brand); font-variant-numeric: tabular-nums; font-weight: 650; }
+.video-reader > .reading-assistance { margin: 0; }
+.video-reader > .reading-assistance h3 { margin-top: 0; }
+.video-reader > .reading-assistance > p, .video-reader > .reading-assistance li,
+.video-transcript li { max-inline-size: 72ch; }
+.video-reader > .reading-assistance li { margin-block: 6px; }
+
+@media (max-width: 640px) {
+  .video-overview { grid-template-columns: auto minmax(0, 1fr); }
+  .video-actions { grid-column: 1 / -1; }
+}

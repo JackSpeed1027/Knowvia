@@ -48,7 +48,9 @@ export type WebContent = {
   retryable: boolean;
   sourceDescription: string | null;
   retryAt: string | null;
-  kind: "article" | "product" | "web" | null;
+  kind: "article" | "product" | "web" | "video" | null;
+  videoPhase?: "video_source" | "video_audio" | "video_transcribing" | "video_subtitle" | "video_asr" | null;
+  updatedAt?: string | null;
   author: string | null;
   publishedOn: string | null;
   bodyVersion: string | null;

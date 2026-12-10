@@ -31,6 +31,25 @@ Set-Location apps/backend
 
 本地 Java 若改用其他端口，在启动 Vite 的 PowerShell 中设置 `$env:KNOWVIA_DEV_API_TARGET = 'http://127.0.0.1:8081'`，或在 `apps/web/.env.local` 中设置同名变量。此值仅用于开发代理。浏览器端使用相对 `/api/` 路径，部署时由入口负责同源转发。邮件里的公开链接独立使用 `APP_PUBLIC_ORIGIN`，部署环境需显式配置。
 
+## B 站视频总结的本地工具
+
+视频与网页共用收藏入口。前端在收藏前提示自动摘要会把转录文本发送到工作空间配置的模型。后端用独立视频任务获取字幕或音轨，无字幕时本地转写，音轨不会交给模型服务。
+
+在仓库根目录准备隔离的 Python 环境。需要在 PATH 中提供 FFmpeg。首次准备语音模型需要联网，运行转写时只读模型缓存。
+
+```powershell
+python -m venv output/video-runtime
+& .\output\video-runtime\Scripts\python.exe -m pip install -r apps/backend/tools/bilibili/requirements.txt
+& .\output\video-runtime\Scripts\python.exe -c "from faster_whisper.utils import download_model; download_model('small')"
+$env:KNOWVIA_VIDEO_PYTHON = (Resolve-Path .\output\video-runtime\Scripts\python.exe).Path
+Set-Location apps/backend
+.\mvnw.cmd spring-boot:run "-Dspring-boot.run.profiles=local"
+```
+
+如从其他目录启动 JAR，将 `KNOWVIA_VIDEO_SCRIPT` 指向仓库内 `apps/backend/tools/bilibili/transcribe.py` 的绝对路径。语音模型默认 `small`，可用 `KNOWVIA_VIDEO_ASR_MODEL` 指定已下载的模型。适配器固定使用 yt-dlp 2026.12.6 和 faster-whisper 1.2.1，可分别更新并用相同视频回归；它们的上游许可分别见 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 和 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)。
+
+普通视频支持 BV/AV 链接、能展开到视频的 b23.tv 短链和指定分 P。当前本地转写上限为 20 分钟。付费、失效或没有可用音轨的链接保留收藏并显示失败原因。摘要超出当前模型输入范围时，界面会标明仅覆盖开头。测试时可收藏 [VideoToNo 演示视频](https://www.bilibili.com/video/BV1Qwby6DEu1/) 并从收件箱打开资料。
+
 ## B2 本地邮件与账户验收
 
 ### 在浏览器调试

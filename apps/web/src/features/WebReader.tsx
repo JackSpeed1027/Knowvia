@@ -4,6 +4,7 @@ import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
 import { ResourceQuestionPanel } from "./ResourceQuestionPanel";
 import { SaveExcerptPanel } from "./SaveExcerptPanel";
 import { ResourceDiscussion } from "./ResourceDiscussion";
+import { isBilibiliVideo, VideoReader } from "./VideoReader";
 
 const labels: Record<string, string> = {
   not_started: "尚未提取",
@@ -70,15 +71,22 @@ export function resourceDisplayTitle(resource: Resource, extracted?: string | nu
   return resource.title || extracted || sourceHost(resource.url);
 }
 
-/** 只渲染服务端提取的纯文本。关闭资料详情时取消后续轮询。 */
-export function WebReader({ api, resource, classifications, onEdit, initialSource, initialQuestionId }: {
+type ReaderProps = {
   api: LibraryApi;
   resource: Resource;
   classifications: string[];
   onEdit?: () => void;
   initialSource?: { version: string; paragraph: number };
   initialQuestionId?: string;
-}) {
+};
+
+/** 旧网页仍使用原有阅读布局。B 站使用独立的转录与时间戳视图。 */
+export function WebReader(props: ReaderProps) {
+  return isBilibiliVideo(props.resource.url) ? <VideoReader {...props} /> : <ArticleReader {...props} />;
+}
+
+/** 只渲染服务端提取的纯文本。关闭资料详情时取消后续轮询。 */
+function ArticleReader({ api, resource, classifications, onEdit, initialSource, initialQuestionId }: ReaderProps) {
   const resourceId = resource.id;
   const [content, setContent] = useState<WebContent>();
   const [error, setError] = useState("");

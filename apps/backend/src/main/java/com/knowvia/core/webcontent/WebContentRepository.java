@@ -37,9 +37,9 @@ class WebContentRepository {
                 SELECT CASE WHEN status='ready' AND content_kind IS NULL THEN 'needs_refresh'
                             WHEN status='ready' AND error_code IS NOT NULL AND body IS NULL THEN 'metadata_ready'
                             ELSE status END AS status,
-                    title, CASE WHEN status='ready' AND content_kind='article' THEN body END AS body,
+                    title, CASE WHEN status='ready' AND content_kind IN ('article', 'video') THEN body END AS body,
                     source_url, error_code, (status='failed' OR (status='ready' AND error_code IS NOT NULL AND body IS NULL)) AS retryable,
-                    updated_at, content_kind, author, published_on, headings, source_description, retry_at
+                    updated_at, content_kind, author, published_on, headings, source_description, retry_at, video_phase
                 FROM web_content WHERE workspace_id = :space AND resource_id = :id
                 """).param("space", workspace).param("id", resource)
                 .query((row, i) -> new WebContentService.Content(row.getString("status"), row.getString("title"),
@@ -47,7 +47,8 @@ class WebContentRepository {
                         row.getBoolean("retryable"), row.getObject("updated_at", OffsetDateTime.class),
                         row.getString("content_kind"), row.getString("author"), row.getObject("published_on", LocalDate.class),
                         json.readValue(row.getString("headings"), new TypeReference<List<WebContentService.Heading>>() {}),
-                        row.getString("source_description"), row.getObject("retry_at", OffsetDateTime.class))).optional();
+                        row.getString("source_description"), row.getObject("retry_at", OffsetDateTime.class),
+                        row.getString("video_phase"))).optional();
     }
 
     Map<UUID,String> statuses(UUID workspace, List<UUID> ids) {
@@ -76,11 +77,16 @@ class WebContentRepository {
     void retry(UUID workspace, UUID resource) {
         // 用户每次显式开启一轮。冷却及排队中的请求幂等，不会增加队列或刷新冷却时间。
         jdbc.sql("""
-                UPDATE web_content SET status='queued', error_code=NULL, retryable=false, updated_at=now(),
-                    attempts=0, retry_at=NULL
+                UPDATE web_content w SET status='queued', error_code=NULL, retryable=false, updated_at=now(),
+                    attempts=0, retry_at=NULL, video_phase=NULL
                 WHERE workspace_id=:space AND resource_id=:id
                   AND (retry_at IS NULL OR retry_at<=now())
-                  AND (status='failed' OR (status='ready' AND (content_kind IS NULL OR (body IS NULL AND error_code IS NOT NULL))))
+                  AND (status='failed' OR (status='ready' AND (content_kind IS NULL OR (body IS NULL AND error_code IS NOT NULL)
+                      OR (content_kind<>'video' AND EXISTS (
+                          SELECT 1 FROM resource r WHERE r.id=w.resource_id AND r.workspace_id=w.workspace_id
+                            AND split_part(lower(r.normalized_url), '/', 3) IN
+                              ('www.bilibili.com','m.bilibili.com','bilibili.com','b23.tv')
+                      )))))
                 """).param("space", workspace).param("id", resource).update();
     }
 
@@ -93,39 +99,54 @@ class WebContentRepository {
                 """).param("cooldown", RETRY_COOLDOWN_SECONDS).update();
     }
 
-    Optional<Job> claim() {
+    Optional<Job> claim(boolean video) {
         // 单条语句锁定并领取。工作进程中途停止时，其他进程在租约到期后可继续。
         return jdbc.sql("""
                 WITH candidate AS (
-                    SELECT resource_id FROM web_content
-                    WHERE attempts<3 AND (status='queued' OR (status='fetching' AND lease_until<=now()))
-                    ORDER BY updated_at, resource_id LIMIT 1 FOR UPDATE SKIP LOCKED
+                    SELECT w.resource_id FROM web_content w JOIN resource r
+                      ON r.id=w.resource_id AND r.workspace_id=w.workspace_id
+                    WHERE w.attempts<3 AND (w.status='queued' OR (w.status='fetching' AND w.lease_until<=now()))
+                      AND (split_part(lower(r.normalized_url), '/', 3) IN
+                          ('www.bilibili.com','m.bilibili.com','bilibili.com','b23.tv',
+                           'www.bilibili.com:443','m.bilibili.com:443','bilibili.com:443','b23.tv:443')) = :video
+                    ORDER BY w.updated_at, w.resource_id LIMIT 1 FOR UPDATE OF w SKIP LOCKED
                 )
                 UPDATE web_content w SET status='fetching', attempts=attempts+1, claim_id=:claim,
-                    lease_until=now()+interval '2 minutes', updated_at=now()
+                    lease_until=now()+CASE WHEN :video THEN interval '15 minutes' ELSE interval '2 minutes' END,
+                    video_phase=CASE WHEN :video THEN 'video_source' END, updated_at=now()
                 FROM candidate c, resource r
                 WHERE w.resource_id=c.resource_id AND r.id=w.resource_id AND r.workspace_id=w.workspace_id
                 RETURNING w.workspace_id,w.resource_id,w.claim_id,r.normalized_url
-                """).param("claim", UUID.randomUUID())
+                """).param("claim", UUID.randomUUID()).param("video", video)
                 .query((row, i) -> new Job(row.getObject("workspace_id", UUID.class), row.getObject("resource_id", UUID.class),
                         row.getObject("claim_id", UUID.class), row.getString("normalized_url"))).optional();
     }
 
     void ready(Job job, HtmlArticleParser.Article article, String source) {
-        write(job, """
+        ready(job, article, source, null);
+    }
+
+    boolean ready(Job job, HtmlArticleParser.Article article, String source, String videoPhase) {
+        return write(job, """
                 UPDATE web_content SET status='ready', claim_id=NULL, lease_until=NULL,
                     title=COALESCE(:title,title), body=:body, source_url=:source, error_code=:issue,
                     retryable=CAST(:issue AS text) IS NOT NULL, updated_at=now(),
                     source_description=COALESCE(:description,source_description),
                     retry_at=CASE WHEN CAST(:issue AS text) IS NOT NULL THEN now()+:cooldown*interval '1 second' END,
-                    content_kind=:kind, author=:author, published_on=:published, headings=CAST(:headings AS jsonb)
+                    content_kind=:kind, author=:author, published_on=:published, headings=CAST(:headings AS jsonb),
+                    video_phase=:videoPhase
                 """).param("title", article.title(), java.sql.Types.VARCHAR).param("body", article.body(), java.sql.Types.VARCHAR)
                 .param("source", source).param("kind", article.kind())
                 .param("description", article.description(), java.sql.Types.VARCHAR)
                 .param("issue", article.partialReason(), java.sql.Types.VARCHAR).param("cooldown", RETRY_COOLDOWN_SECONDS)
                 .param("headings", json.writeValueAsString(article.headings()))
                 .param("author", article.author(), java.sql.Types.VARCHAR)
-                .param("published", article.publishedOn(), java.sql.Types.DATE).update();
+                .param("published", article.publishedOn(), java.sql.Types.DATE)
+                .param("videoPhase", videoPhase, java.sql.Types.VARCHAR).update() == 1;
+    }
+
+    void videoPhase(Job job, String phase) {
+        write(job, "UPDATE web_content SET video_phase=:phase, updated_at=now()").param("phase", phase).update();
     }
 
     void fail(Job job, String error) {

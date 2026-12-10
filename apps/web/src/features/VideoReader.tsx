@@ -1,0 +1,172 @@
+import { useEffect, useMemo, useState } from "react";
+import { ArrowUpRight, Captions, Check, Circle, Film, LoaderCircle } from "lucide-react";
+import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
+import { ResourceDiscussion } from "./ResourceDiscussion";
+import { workspaceError, type LibraryApi, type Resource, type WebContent } from "../services/libraryDebugApi";
+import "./videoReader.css";
+
+const hosts = new Set(["www.bilibili.com", "m.bilibili.com", "bilibili.com", "b23.tv"]);
+const failures: Record<string, string> = {
+  video_source_invalid: "请使用 B 站单个视频的分享链接。",
+  video_short_unresolved: "短链没有跳转到视频。请打开原链接并复制浏览器地址栏中的完整视频链接。",
+  video_source_limited: "B 站暂时限制了请求，请稍后重试。",
+  video_source_timeout: "取源或转写超过等待时间，可以稍后重试。",
+  video_audio_unavailable: "B 站未返回可转写的音轨，视频可能要求登录、付费或已经不可用。",
+  video_audio_incomplete: "仅取得部分音轨，无法生成完整视频摘要。",
+  video_duration_limit: "这条视频没有可用字幕，且超过本机 20 分钟转写上限。可选择较短的分 P。",
+  video_tools_unavailable: "本机的视频工具尚未配置。",
+  video_model_unavailable: "本地语音模型未就绪，安装模型后可重试。",
+  video_no_speech: "没有识别到可读字幕或语音。",
+};
+const phases: Record<string, string> = {
+  video_source: "正在读取视频信息和字幕",
+  video_audio: "正在获取音轨",
+  video_transcribing: "正在本机转写音轨",
+};
+
+export function isBilibiliVideo(url: string) {
+  try { return hosts.has(new URL(url).hostname); } catch { return false; }
+}
+
+function timestamp(seconds: number) {
+  const minutes = Math.floor(seconds / 60);
+  return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+/** 按后端段落编号映射时间。分 P 与 BV 号只从后端返回的规范来源读取。 */
+function transcript(content?: WebContent) {
+  if (!content?.sourceUrl || !content.body) return [];
+  if (!/^https:\/\/www\.bilibili\.com\/video\/BV[A-Za-z0-9]{10}\/\?p=[1-9][0-9]{0,3}$/.test(content.sourceUrl)) return [];
+  const sourceUrl = content.sourceUrl;
+  return content.body.split("\n\n").flatMap((paragraph, index) => {
+    const matched = /^\[t=(\d+)\] (.+)$/.exec(paragraph);
+    if (!matched) return [];
+    const second = Number(matched[1]);
+    const url = new URL(sourceUrl);
+    url.searchParams.set("t", String(second));
+    return [{ paragraph: index + 1, text: matched[2], time: timestamp(second), url: url.href }];
+  });
+}
+
+export function VideoReader({ api, resource, classifications, onEdit, hideOverviewHeading, onTitleChange }: {
+  api: LibraryApi;
+  resource: Resource;
+  classifications: string[];
+  onEdit?: () => void;
+  hideOverviewHeading?: boolean;
+  onTitleChange?: (title: string) => void;
+}) {
+  const [content, setContent] = useState<WebContent>();
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [visible, setVisible] = useState(24);
+  const [now, setNow] = useState(Date.now);
+  const resourceId = resource.id;
+  const title = content?.title || (resource.title.startsWith("http") ? "B 站视频" : resource.title);
+  const rows = useMemo(() => transcript(content), [content]);
+  const refresh = () => setRevision((value) => value + 1);
+  const running = content?.status === "queued" || content?.status === "fetching";
+  const ready = content?.status === "ready" && rows.length > 0;
+  const retryAt = content?.retryAt;
+  const cooldown = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
+
+  useEffect(() => { onTitleChange?.(title); }, [onTitleChange, title]);
+
+  useEffect(() => {
+    let active = true;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        const { body } = await api.content(resourceId);
+        if (!active) return;
+        setContent(body);
+        setError("");
+        if (body.status === "queued" || body.status === "fetching") timer = setTimeout(read, 1800);
+      } catch (failure) {
+        if (active) setError(workspaceError(failure));
+      }
+    }
+    void read();
+    return () => { active = false; clearTimeout(timer); };
+  }, [api, resourceId, revision]);
+
+  useEffect(() => {
+    if (!retryAt && !running) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [retryAt, running]);
+
+  async function retry() {
+    setBusy(true);
+    setError("");
+    try {
+      const { body } = await api.retryContent(resourceId);
+      setContent(body);
+      refresh();
+    } catch (failure) {
+      setError(workspaceError(failure));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const stage = ready ? 2 : content?.videoPhase === "video_transcribing" ? 1 : 0;
+  const canStart = Boolean(content && !ready && !running);
+  const progressLabel = !content ? "正在读取任务状态" : content.status === "queued" ? "等待处理"
+    : phases[content.videoPhase ?? ""] ?? "正在读取视频";
+  const elapsed = content?.updatedAt ? Math.max(0, Math.floor((now - Date.parse(content.updatedAt)) / 1000)) : 0;
+  return <section className="video-reader" aria-label="B 站视频">
+    <header className="video-overview">
+      <div className="video-overview-icon" aria-hidden="true"><Film size={22} /></div>
+      <div className="video-overview-copy">
+        <p className="video-kicker">B 站视频{content?.author && ` · ${content.author}`}</p>
+        <h2 className={hideOverviewHeading ? "sr-only" : undefined}>{title}</h2>
+        {content?.sourceDescription && <p className="video-description">{content.sourceDescription}</p>}
+        {classifications.length > 0 && <ul className="resource-classifications" aria-label="当前分类">
+          {classifications.map((name, index) => <li key={`${index}-${name}`}>{name}</li>)}
+        </ul>}
+      </div>
+      <div className="video-actions">
+        <a className="button-like" href={resource.url} target="_blank" rel="noreferrer">打开原视频 <ArrowUpRight size={15} /></a>
+        {onEdit && <button type="button" onClick={onEdit}>编辑分类</button>}
+      </div>
+    </header>
+
+    {error && <div className="video-state" role="alert"><p>{error}</p><button type="button" onClick={refresh}>查询状态</button></div>}
+    {!error && (running || !content) && <div className="video-state">
+      <ol className="video-steps" aria-label="视频处理阶段">
+        {["获取来源", "准备转录", "生成摘要"].map((label, index) => <li key={label}
+          aria-current={stage === index ? "step" : undefined}>
+          {stage > index ? <Check size={15} /> : stage === index ? <LoaderCircle size={15} className="video-spin" /> : <Circle size={15} />}
+          {label}
+        </li>)}
+      </ol>
+      <strong role="status">{progressLabel}</strong>
+      {elapsed > 0 && <span className="video-elapsed">当前阶段已等待 {elapsed} 秒</span>}
+      <p>可以离开此页，处理会在后台继续。</p>
+    </div>}
+    {!error && canStart && <div className="video-state">
+      <h3>{content?.errorCode ? "暂时无法生成视频摘要" : "准备分析这个视频"}</h3>
+      <p>{content?.errorCode ? (failures[content.errorCode] ?? "视频处理未完成，可以重试。") : "将先尝试获取字幕，无字幕时使用本机转写。"}</p>
+      <button type="button" className="primary" onClick={() => void retry()} disabled={busy || cooldown > 0}>
+        {busy ? "正在提交…" : cooldown ? `${cooldown} 秒后可重试` : content?.errorCode ? "重试获取" : "开始分析"}
+      </button>
+    </div>}
+    {ready && content.bodyVersion && <>
+      <p className="video-source-tag"><Captions size={16} /> {content.videoPhase === "video_subtitle" ? "来源字幕" : "本机语音转写"} · {rows.length} 段</p>
+      <ReadingAssistancePanel key={content.bodyVersion} api={api} resourceId={resourceId}
+        bodyVersion={content.bodyVersion} hasOriginalOutline={false} onJump={() => {}}
+        onRefreshBody={refresh} videoCitation={(paragraph) => rows.find((row) => row.paragraph === paragraph)} />
+      <details className="video-transcript">
+        <summary>查看带时间戳的转录</summary>
+        <ol>{rows.slice(0, visible).map((row) => <li key={row.paragraph}>
+          <a className="video-time-link" href={row.url} target="_blank" rel="noreferrer" aria-label={`在 B 站跳到 ${row.time}`}>{row.time}</a>
+          <span>{row.text}</span>
+        </li>)}</ol>
+        {visible < rows.length && <button type="button" onClick={() => setVisible((count) => count + 24)}>显示更多片段</button>}
+      </details>
+    </>}
+    <ResourceDiscussion api={api.discussion} resourceId={resourceId} />
+  </section>;
+}

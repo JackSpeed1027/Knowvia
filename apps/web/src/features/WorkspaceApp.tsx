@@ -377,7 +377,8 @@ function BookmarkDialog({ api, folders, currentFolderId, onClose, onSaved }: {
   return (
     <Modal title="收藏网页" close={onClose}>
       <form className="real-workspace-form" onSubmit={submit}>
-        <label>网页链接<input name="url" type="url" required disabled={busy} /></label>
+        <p className="form-introduction">支持网页和 B 站视频。收藏 B 站视频会自动准备转录，并将文本发送给你配置的模型生成摘要。</p>
+        <label>网页或 B 站链接<input name="url" type="url" required disabled={busy} placeholder="粘贴网页、BV 视频链接或 b23.tv 短链" /></label>
         <label>标题（可选）<input name="title" maxLength={300} disabled={busy} /></label>
         <label>专题<select name="folder" defaultValue={currentFolderId ?? ""} disabled={busy}>
           <option value="">暂不归类</option>
