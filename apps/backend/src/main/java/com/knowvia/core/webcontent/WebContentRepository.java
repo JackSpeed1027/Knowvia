@@ -32,7 +32,7 @@ class WebContentRepository {
                 """).param("space", workspace).param("id", resource).update();
     }
 
-    Optional<WebContentService.Content> read(UUID workspace, UUID resource, boolean cloudEnabled) {
+    Optional<WebContentService.Content> read(UUID workspace, UUID resource, boolean cloudEnabled, int packSeconds) {
         return jdbc.sql("""
                 SELECT CASE WHEN status='ready' AND content_kind IS NULL THEN 'needs_refresh'
                             WHEN status='ready' AND error_code IS NOT NULL AND body IS NULL THEN 'metadata_ready'
@@ -42,8 +42,16 @@ class WebContentRepository {
                     updated_at, content_kind, author, published_on, headings, source_description, retry_at, video_phase,
                     (video_checkpoint->>'completed')::integer AS completed_seconds,
                     (video_checkpoint->>'total')::integer AS total_seconds,
-                    video_duration_seconds, video_mode, video_cloud_usage_ms
-                FROM web_content WHERE workspace_id = :space AND resource_id = :id
+                    video_duration_seconds, video_mode, video_cloud_usage_ms, video_cloud_reserved_seconds,
+                    video_cloud_settled_seconds, balance.reserved AS pack_reserved, balance.used AS pack_used
+                FROM web_content w
+                LEFT JOIN LATERAL (
+                    SELECT COALESCE(SUM(p.video_cloud_reserved_seconds),0) AS reserved,
+                        COALESCE(SUM(p.video_cloud_settled_seconds),0) AS used
+                    FROM web_content p WHERE p.workspace_id=w.workspace_id
+                      AND (p.video_cloud_reserved_seconds>0 OR p.video_cloud_settled_seconds>0)
+                ) balance ON (w.video_duration_seconds IS NOT NULL OR w.video_mode IS NOT NULL)
+                WHERE w.workspace_id = :space AND w.resource_id = :id
                 """).param("space", workspace).param("id", resource)
                 .query((row, i) -> new WebContentService.Content(row.getString("status"), row.getString("title"),
                         row.getString("body"), row.getString("source_url"), row.getString("error_code"),
@@ -54,7 +62,11 @@ class WebContentRepository {
                         row.getString("video_phase"),
                         row.getObject("completed_seconds", Integer.class), row.getObject("total_seconds", Integer.class),
                         row.getObject("video_duration_seconds", Integer.class), cloudEnabled,
-                        row.getString("video_mode"), row.getObject("video_cloud_usage_ms", Integer.class))).optional();
+                        row.getString("video_mode"), row.getObject("video_cloud_usage_ms", Integer.class),
+                        row.getObject("pack_reserved") == null ? null : new WebContentService.VideoAllowance(
+                                Math.max(0, packSeconds - row.getLong("pack_reserved") - row.getLong("pack_used")),
+                                row.getLong("pack_reserved"), row.getLong("pack_used"),
+                                row.getInt("video_cloud_reserved_seconds"), row.getInt("video_cloud_settled_seconds")))).optional();
     }
 
     Map<UUID,String> statuses(UUID workspace, List<UUID> ids) {
@@ -81,11 +93,13 @@ class WebContentRepository {
     }
 
     void retry(UUID workspace, UUID resource) {
-        // 用户每次显式开启一轮。冷却及排队中的请求幂等，不会增加队列或刷新冷却时间。
+        // 通用重试回到快转报价，避免列表中的提取按钮绕开分钟包确认。
         jdbc.sql("""
-                UPDATE web_content w SET status='queued', error_code=NULL, retryable=false, updated_at=now(),
+                UPDATE web_content w SET status=CASE WHEN video_mode='cloud' THEN 'awaiting_transcription' ELSE 'queued' END,
+                    error_code=CASE WHEN video_mode='cloud' THEN error_code END, retryable=false, updated_at=now(),
                     attempts=0, retry_at=NULL, video_phase=NULL,
-                    video_mode=CASE WHEN status='awaiting_transcription' THEN 'local' ELSE video_mode END
+                    video_mode=CASE WHEN status='awaiting_transcription' AND video_mode IS DISTINCT FROM 'cloud'
+                        THEN 'local' ELSE video_mode END
                 WHERE workspace_id=:space AND resource_id=:id
                   AND (retry_at IS NULL OR retry_at<=now())
                   AND (status IN ('failed', 'awaiting_transcription') OR (status='ready' AND (content_kind IS NULL OR (body IS NULL AND error_code IS NOT NULL)
@@ -102,28 +116,43 @@ class WebContentRepository {
         jdbc.sql("SELECT 1 FROM pg_advisory_xact_lock(196712, 20)").query(Integer.class).single();
     }
 
-    boolean chooseTranscription(UUID workspace, UUID resource, String mode, int allowance) {
-        // 只对已有取源报价的资料开放。任务运行中，重复请求只读取原状态。
+    boolean chooseTranscription(UUID workspace, UUID resource, String mode, int allowance, int packSeconds) {
+        // 排队和两层额度检查共用一条更新。改用本机时归还空间预留，已提交的供应商用量仍留在部署保护额度内。
         return jdbc.sql("""
-                UPDATE web_content SET status='queued', video_mode=:mode, updated_at=now(),
+                UPDATE web_content w SET status='queued', video_mode=:mode, updated_at=now(),
                     error_code=NULL, retryable=false, retry_at=NULL, attempts=0, video_phase=NULL,
-                    video_cloud_reserved_seconds=CASE WHEN :mode='cloud'
-                        THEN GREATEST(video_duration_seconds, video_cloud_reserved_seconds)
-                        ELSE video_cloud_reserved_seconds END
-                WHERE workspace_id=:space AND resource_id=:id AND video_duration_seconds IS NOT NULL
+                    video_cloud_reserved_seconds=CASE WHEN :mode='cloud' THEN video_duration_seconds ELSE 0 END,
+                    video_cloud_unresolved_seconds=CASE
+                        WHEN :mode='cloud' THEN GREATEST(0,video_cloud_unresolved_seconds-video_duration_seconds)
+                        WHEN video_cloud_checkpoint->>'cloudState' IN ('accepted','submitting')
+                            THEN GREATEST(video_cloud_unresolved_seconds,video_cloud_reserved_seconds)
+                        ELSE video_cloud_unresolved_seconds END
+                WHERE w.workspace_id=:space AND w.resource_id=:id AND video_duration_seconds IS NOT NULL
                   AND status IN ('awaiting_transcription','failed') AND (retry_at IS NULL OR retry_at<=now())
-                  AND (:mode='local' OR video_duration_seconds<=video_cloud_reserved_seconds
-                      OR video_duration_seconds-video_cloud_reserved_seconds <=
-                      :allowance - (SELECT COALESCE(SUM(video_cloud_reserved_seconds),0) FROM web_content))
+                  AND (:mode='local' OR (
+                      error_code IS DISTINCT FROM 'video_cloud_task_unavailable'
+                      AND error_code IS DISTINCT FROM 'video_cloud_submission_unknown'
+                      AND (video_cloud_checkpoint->>'cloudState') IS DISTINCT FROM 'submitting'
+                      AND (video_duration_seconds<=video_cloud_reserved_seconds OR
+                          video_duration_seconds-video_cloud_reserved_seconds <= :pack - (
+                              SELECT COALESCE(SUM(p.video_cloud_reserved_seconds+p.video_cloud_settled_seconds),0)
+                              FROM web_content p WHERE p.workspace_id=w.workspace_id
+                                AND (p.video_cloud_reserved_seconds>0 OR p.video_cloud_settled_seconds>0)))
+                      AND (video_duration_seconds<=video_cloud_reserved_seconds+video_cloud_unresolved_seconds OR
+                          video_duration_seconds-video_cloud_reserved_seconds-video_cloud_unresolved_seconds <= :allowance - (
+                              SELECT COALESCE(SUM(p.video_cloud_reserved_seconds+p.video_cloud_settled_seconds+p.video_cloud_unresolved_seconds),0)
+                              FROM web_content p))))
                 """).param("space", workspace).param("id", resource).param("mode", mode)
-                .param("allowance", allowance).update() == 1;
+                .param("allowance", allowance).param("pack", packSeconds).update() == 1;
     }
 
     void expireExhaustedClaims() {
         jdbc.sql("""
                 UPDATE web_content SET status='failed', claim_id=NULL, lease_until=NULL,
                     error_code='worker_interrupted', retryable=true, updated_at=now(),
-                    retry_at=now()+:cooldown*interval '1 second'
+                    retry_at=now()+:cooldown*interval '1 second',
+                    video_cloud_reserved_seconds=CASE WHEN video_cloud_checkpoint->>'cloudState' IN ('accepted','submitting')
+                        THEN video_cloud_reserved_seconds ELSE 0 END
                 WHERE status='fetching' AND attempts>=3 AND lease_until<=now()
                 """).param("cooldown", RETRY_COOLDOWN_SECONDS).update();
     }
@@ -168,8 +197,10 @@ class WebContentRepository {
                     content_kind=:kind, author=:author, published_on=:published, headings=CAST(:headings AS jsonb),
                     video_phase=:videoPhase, video_checkpoint=NULL, video_cloud_checkpoint=NULL,
                     video_cloud_usage_ms=COALESCE(:usage,video_cloud_usage_ms),
-                    video_cloud_reserved_seconds=CASE WHEN :videoPhase='video_subtitle' AND video_cloud_usage_ms IS NULL
-                        THEN 0 ELSE video_cloud_reserved_seconds END
+                    video_cloud_settled_seconds=CASE WHEN :videoPhase='video_cloud_asr'
+                        THEN LEAST(video_cloud_reserved_seconds, COALESCE((:usage+999)/1000,video_cloud_reserved_seconds))
+                        ELSE video_cloud_settled_seconds END,
+                    video_cloud_reserved_seconds=0
                 """).param("title", article.title(), java.sql.Types.VARCHAR).param("body", article.body(), java.sql.Types.VARCHAR)
                 .param("source", source).param("kind", article.kind())
                 .param("description", article.description(), java.sql.Types.VARCHAR)
@@ -186,7 +217,8 @@ class WebContentRepository {
         write(job, """
                 UPDATE web_content SET status='awaiting_transcription', claim_id=NULL, lease_until=NULL,
                     title=:title, author=:author, source_description=:description, source_url=:source,
-                    content_kind='video', video_duration_seconds=:duration, video_phase=NULL, updated_at=now()
+                    content_kind='video', video_duration_seconds=:duration, video_phase=NULL, updated_at=now(),
+                    video_cloud_reserved_seconds=0
                 """).param("title", result.title(), java.sql.Types.VARCHAR)
                 .param("author", result.author(), java.sql.Types.VARCHAR)
                 .param("description", result.description(), java.sql.Types.VARCHAR)
@@ -208,9 +240,13 @@ class WebContentRepository {
     }
 
     void fail(Job job, String error) {
+        // 未提交或供应商明确失败时释放。待确认任务可使用原任务 ID 查询，不能反复占用新额度。
         write(job, """
                 UPDATE web_content SET status='failed', claim_id=NULL, lease_until=NULL,
-                    error_code=:error, retryable=true, updated_at=now(), retry_at=now()+:cooldown*interval '1 second'
+                    error_code=:error, retryable=true, updated_at=now(), retry_at=now()+:cooldown*interval '1 second',
+                    video_cloud_reserved_seconds=CASE WHEN :error<>'video_no_speech'
+                        AND video_cloud_checkpoint->>'cloudState' IN ('accepted','submitting')
+                        THEN video_cloud_reserved_seconds ELSE 0 END
                 """).param("error", error).param("cooldown", RETRY_COOLDOWN_SECONDS).update();
     }
 

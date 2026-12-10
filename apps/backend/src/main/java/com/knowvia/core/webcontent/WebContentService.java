@@ -32,9 +32,9 @@ public class WebContentService {
     }
 
     public Content read(UUID workspaceId, UUID resourceId) {
-        return repository.read(workspaceId, resourceId, cloud.enabled())
+        return repository.read(workspaceId, resourceId, cloud.enabled(), cloud.packSeconds())
                 .orElseGet(() -> new Content("not_started", null, null, null, null, false, null, null, null, null,
-                        List.of(), null, null, null, null, null, null, false, null, null));
+                        List.of(), null, null, null, null, null, null, false, null, null, null));
     }
 
     public Content requestExtraction(UUID workspaceId, UUID resourceId) {
@@ -51,8 +51,12 @@ public class WebContentService {
             if (!cloud.enabled()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
             repository.lockCloudAllowance();
         }
-        boolean queued = repository.chooseTranscription(workspaceId, resourceId, mode, cloud.allowanceSeconds());
+        boolean queued = repository.chooseTranscription(workspaceId, resourceId, mode, cloud.allowanceSeconds(), cloud.packSeconds());
         Content current = read(workspaceId, resourceId);
+        if (!queued && "cloud".equals(mode) && ("video_cloud_submission_unknown".equals(current.errorCode())
+                || "video_cloud_task_unavailable".equals(current.errorCode()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT);
+        }
         if (!queued && "cloud".equals(mode) && current.videoDurationSeconds() != null
                 && ("awaiting_transcription".equals(current.status()) || ("failed".equals(current.status())
                     && (current.retryAt() == null || !current.retryAt().isAfter(OffsetDateTime.now()))))) {
@@ -72,11 +76,16 @@ public class WebContentService {
     /** 位置为正文 UTF-16 起始偏移，标题级别沿用原 HTML。 */
     public record Heading(int offset, int level) {}
 
+    /** 测试分钟包按秒展示，当前资料的占用与工作空间合计同时返回。 */
+    public record VideoAllowance(long availableSeconds, long reservedSeconds, long usedSeconds,
+                                 int resourceReservedSeconds, int resourceUsedSeconds) {}
+
     public record Content(String status, String title, String body, String sourceUrl, String errorCode,
                           boolean retryable, OffsetDateTime updatedAt, String kind, String author, LocalDate publishedOn,
                           List<Heading> headings, String sourceDescription, OffsetDateTime retryAt, String videoPhase,
                           Integer videoCompletedSeconds, Integer videoTotalSeconds, Integer videoDurationSeconds,
-                          boolean videoCloudEnabled, String videoMode, Integer videoCloudUsageMs) {
+                          boolean videoCloudEnabled, String videoMode, Integer videoCloudUsageMs,
+                          VideoAllowance videoAllowance) {
         /** 只对可读正文生成指纹。相同正文重提取后，原有段落编号仍可复用。 */
         @JsonProperty
         public String bodyVersion() {

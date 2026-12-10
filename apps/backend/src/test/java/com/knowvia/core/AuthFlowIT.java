@@ -30,6 +30,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.JsonNode;
 import com.knowvia.core.webcontent.WebPageFetcher;
+import com.knowvia.core.webcontent.FixtureMinutePack;
 import com.knowvia.core.reading.FixtureVisualCapture;
 import com.knowvia.core.model.ChatModel;
 
@@ -140,7 +141,8 @@ class AuthFlowIT {
                         "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
                         // 视频供应商调用使用离线单测；本处只测授权、排队和真实 SQL 预留规则。
                         "--knowvia.video.poll-delay-ms=3600000", "--knowvia.video.cloud.workspace=fixture",
-                        "--knowvia.video.cloud.key=fixture-key", "--knowvia.video.cloud.allowance-seconds=100",
+                        "--knowvia.video.cloud.key=fixture-key", "--knowvia.video.cloud.allowance-seconds=180",
+                        "--knowvia.video.cloud.test-pack-seconds=100",
                         "--knowvia.video.visual-poll-delay-ms=80",
                         "--knowvia.reading-assistance.poll-delay-ms=80", "--knowvia.model.deepseek-base-url=" + provider.base(),
                         "--knowvia.resource-questions.poll-delay-ms=80", "--knowvia.topic-questions.poll-delay-ms=80",
@@ -372,7 +374,7 @@ class AuthFlowIT {
         assertThat(updated.get("tagIds").size()).isZero();
         verifyOrganization(alice, own, resourceId, folder, otherFolder, bobResourceId);
         verifyWebContent(alice, own, resourceId, bobResourceId, jdbc);
-        verifyCloudTranscription(alice, own, bobResourceId, jdbc);
+        verifyCloudTranscription(alice, bob, own, other, bobResourceId, jdbc);
         verifyVisualReport(alice, bob, own, jdbc);
         verifyReadingAssistance(alice, bob, own, resourceId, jdbc);
         String questionNote = verifyResourceQuestion(alice, bob, own, resourceId);
@@ -761,18 +763,12 @@ class AuthFlowIT {
         throw new AssertionError("未观察到正文状态：" + status);
     }
 
-    /** 模拟已确认无字幕的元信息，验证两条资料争用测试额度时只预留一次。 */
-    private void verifyCloudTranscription(Client alice, String own, String foreignId, JdbcClient jdbc) throws Exception {
+    /** 验证分钟包隔离、同任务重复确认、确定失败释放和供应商结果未知时降级本机。 */
+    private void verifyCloudTranscription(Client alice, Client bob, String own, String other, String foreignId,
+                                          JdbcClient jdbc) throws Exception {
         var paths = new java.util.ArrayList<String>();
         for (String bv : List.of("BV1QUCCBDEAC", "BV1THKyzBER6")) {
-            var saved = alice.post(own + "/resources", "{\"url\":\"https://www.bilibili.com/video/" + bv + "/\"}", true);
-            assertThat(saved.statusCode()).isEqualTo(201);
-            String id = json.readTree(saved.body()).path("resource").path("id").asString();
-            jdbc.sql("""
-                    UPDATE web_content SET status='awaiting_transcription', content_kind='video', video_duration_seconds=75
-                    WHERE resource_id=:id
-                    """).param("id", UUID.fromString(id)).update();
-            paths.add(own + "/resources/" + id);
+            paths.add(prepareCloudQuote(alice, own, bv, jdbc));
         }
         var quote = awaitContent(alice, paths.getFirst(), "awaiting_transcription");
         assertThat(quote.path("videoDurationSeconds").asInt()).isEqualTo(75);
@@ -787,12 +783,64 @@ class AuthFlowIT {
             assertThat(json.readTree(response.body()).path("videoMode").asString()).isEqualTo("cloud");
             assertThat(response.body()).doesNotContain("fixture-key");
         }
+        assertPack(alice, paths.getFirst(), "queued", 25, 75, 0);
         assertThat(alice.post(paths.getLast() + operation, cloud, true).statusCode()).isEqualTo(429);
+        String bobVideo = prepareCloudQuote(bob, other, "BV1QUCCBDEAC", jdbc);
+        assertPack(bob, bobVideo, "awaiting_transcription", 100, 0, 0);
+        assertThat(bob.post(bobVideo + operation, cloud, true).statusCode()).isEqualTo(200);
+        FixtureMinutePack.settle(jdbc, resourceId(bobVideo), 24_500);
+        assertPack(bob, bobVideo, "ready", 75, 0, 25);
+        assertThat(bob.post(bobVideo + operation, cloud, true).statusCode()).isEqualTo(200);
+        assertPack(bob, bobVideo, "ready", 75, 0, 25);
+
+        FixtureMinutePack.fail(jdbc, resourceId(paths.getFirst()), "rejected", "video_cloud_failed");
+        assertPack(alice, paths.getFirst(), "failed", 100, 0, 0);
+        assertThat(alice.post(paths.getLast() + operation, cloud, true).statusCode()).isEqualTo(200);
+        FixtureMinutePack.fail(jdbc, resourceId(paths.getLast()), "submitting", "video_cloud_submission_unknown");
+        assertPack(alice, paths.getLast(), "failed", 25, 75, 0);
+        jdbc.sql("UPDATE web_content SET retry_at=now() WHERE resource_id=:id")
+                .param("id", UUID.fromString(resourceId(paths.getLast()))).update();
+        assertThat(alice.post(paths.getLast() + operation, cloud, true).statusCode()).isEqualTo(409);
+        assertThat(alice.post(paths.getLast() + "/content/retry", "", true).statusCode()).isEqualTo(200);
+        assertPack(alice, paths.getLast(), "awaiting_transcription", 25, 75, 0);
         var local = alice.post(paths.getLast() + operation, "{\"mode\":\"local\"}", true);
         assertThat(local.statusCode()).isEqualTo(200);
         assertThat(json.readTree(local.body()).path("videoMode").asString()).isEqualTo("local");
-        assertThat(jdbc.sql("SELECT sum(video_cloud_reserved_seconds) FROM web_content").query(Long.class).single())
+        assertPack(alice, paths.getLast(), "queued", 100, 0, 0);
+        assertThat(jdbc.sql("SELECT sum(video_cloud_unresolved_seconds) FROM web_content").query(Long.class).single())
                 .isEqualTo(75L);
+
+        // 空间余额仍独立，无法确认的供应商用量继续计入部署上限。
+        jdbc.sql("UPDATE web_content SET retry_at=now() WHERE resource_id=:id")
+                .param("id", UUID.fromString(resourceId(paths.getFirst()))).update();
+        assertThat(alice.post(paths.getFirst() + operation, cloud, true).statusCode()).isEqualTo(200);
+        String bobSecond = prepareCloudQuote(bob, other, "BV1THKyzBER6", jdbc);
+        assertPack(bob, bobSecond, "awaiting_transcription", 75, 0, 25);
+        assertThat(bob.post(bobSecond + operation, cloud, true).statusCode()).isEqualTo(429);
+        FixtureMinutePack.fail(jdbc, resourceId(paths.getFirst()), null, "video_cloud_upload_policy");
+        assertThat(bob.post(bobSecond + operation, cloud, true).statusCode()).isEqualTo(200);
+    }
+
+    private String prepareCloudQuote(Client account, String space, String bv, JdbcClient jdbc) throws Exception {
+        var saved = account.post(space + "/resources", "{\"url\":\"https://www.bilibili.com/video/" + bv + "/\"}", true);
+        assertThat(saved.statusCode()).isEqualTo(201);
+        String id = json.readTree(saved.body()).path("resource").path("id").asString();
+        jdbc.sql("""
+                UPDATE web_content SET status='awaiting_transcription', content_kind='video', video_duration_seconds=75
+                WHERE resource_id=:id
+                """).param("id", UUID.fromString(id)).update();
+        return space + "/resources/" + id;
+    }
+
+    private void assertPack(Client account, String resource, String status, int available, int reserved, int used) throws Exception {
+        var balance = awaitContent(account, resource, status).path("videoAllowance");
+        assertThat(balance.path("availableSeconds").asInt(-1)).isEqualTo(available);
+        assertThat(balance.path("reservedSeconds").asInt(-1)).isEqualTo(reserved);
+        assertThat(balance.path("usedSeconds").asInt(-1)).isEqualTo(used);
+    }
+
+    private static String resourceId(String path) {
+        return path.substring(path.lastIndexOf('/') + 1);
     }
 
     /** 以真实租约、数据库和 HTTP 验证截图、源时间、跨账户拒绝和图文笔记草稿。 */

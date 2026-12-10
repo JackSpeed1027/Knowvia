@@ -38,6 +38,8 @@ knowvia:
       workspace: ${KNOWVIA_FUN_ASR_WORKSPACE:}
       key: ${KNOWVIA_FUN_ASR_KEY:}
       allowance-seconds: ${KNOWVIA_FUN_ASR_ALLOWANCE_SECONDS:0}
+      # 每个工作空间独享的测试分钟包。部署总额度仍限制所有空间的供应商用量。
+      test-pack-seconds: ${KNOWVIA_FUN_ASR_TEST_PACK_SECONDS:3600}
   model:
     # 预设地址由后端配置，以免网页传入任意目标。主密钥由部署端独立保管。
     vault-master-key: ${KNOWVIA_MODEL_MASTER_KEY:}

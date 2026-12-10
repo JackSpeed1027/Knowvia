@@ -57,6 +57,10 @@ export type WebContent = {
   videoCloudEnabled?: boolean;
   videoMode?: "local" | "cloud" | null;
   videoCloudUsageMs?: number | null;
+  videoAllowance?: {
+    availableSeconds: number; reservedSeconds: number; usedSeconds: number;
+    resourceReservedSeconds: number; resourceUsedSeconds: number;
+  } | null;
   updatedAt?: string | null;
   author: string | null;
   publishedOn: string | null;

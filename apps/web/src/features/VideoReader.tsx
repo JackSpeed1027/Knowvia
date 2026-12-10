@@ -89,6 +89,7 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
   const refresh = () => setRevision((value) => value + 1);
   const running = content?.status === "queued" || content?.status === "fetching";
   const ready = content?.status === "ready" && rows.length > 0;
+  const allowance = content?.videoAllowance;
   const retryAt = content?.retryAt;
   const cooldown = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
 
@@ -127,7 +128,9 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
       refresh();
     } catch (failure) {
       if (mode && failure instanceof AuthRequestError && failure.status === 429) {
-        setError("云端快转测试额度不足。你仍可以使用本机转写。");
+        setError("当前测试额度不足。你可以查询最新余额，或使用本机转写。");
+      } else if (mode && failure instanceof AuthRequestError && failure.status === 409) {
+        setError("百炼原任务的状态无法安全重试。你可以改用本机转写。");
       } else if (mode && failure instanceof AuthRequestError && failure.status === 503) {
         setError(failures.video_cloud_unavailable);
       } else {
@@ -145,6 +148,10 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
   const choose = content?.status === "awaiting_transcription" || Boolean(quote && content?.status === "failed");
   const cloudAllowed = content?.videoCloudEnabled && content.errorCode !== "video_cloud_submission_unknown"
     && content.errorCode !== "video_cloud_task_unavailable";
+  // 同一任务已有预留时，继续查询可以复用该额度。
+  const cloudShortfall = Boolean(quote && allowance && quote > allowance.availableSeconds + allowance.resourceReservedSeconds);
+  const showAllowance = allowance && (content?.videoCloudEnabled || allowance.resourceReservedSeconds > 0
+    || content?.videoPhase === "video_cloud_asr");
   const progressLabel = !content ? "正在读取任务状态" : content.status === "queued" ? "等待处理"
     : phases[content.videoPhase ?? ""] ?? "正在读取视频";
   const elapsed = content?.updatedAt ? Math.max(0, Math.floor((now - Date.parse(content.updatedAt)) / 1000)) : 0;
@@ -179,8 +186,20 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
       </div>
     </header>
 
+    {showAllowance && <section className="video-state video-allowance" aria-label="快转测试分钟包">
+      <h3>快转测试分钟包</h3>
+      <dl>
+        <div><dt>可用</dt><dd>{videoTimeLabel(allowance.availableSeconds)}</dd></div>
+        <div><dt>预留</dt><dd>{videoTimeLabel(allowance.reservedSeconds)}</dd></div>
+        <div><dt>已用</dt><dd>{videoTimeLabel(allowance.usedSeconds)}</dd></div>
+      </dl>
+      {allowance.resourceReservedSeconds > 0 && <p>此视频预留 {videoTimeLabel(allowance.resourceReservedSeconds)}。
+        {content?.status === "failed" && " 百炼任务结果还未确认，可重新查询或改用本机转写以释放空间预留。"}</p>}
+      {content?.videoPhase === "video_cloud_asr" && <p>此视频结算 {videoTimeLabel(allowance.resourceUsedSeconds)}
+        {content.videoCloudUsageMs == null ? "，供应商未返回有效语音时长，按预留时长结算。" : "，按有效语音秒数结算。"}</p>}
+    </section>}
     {error && <div className="video-state" role="alert"><p>{error}</p>
-      {(!content || running) && <button type="button" onClick={refresh}>查询状态</button>}
+      <button type="button" onClick={refresh}>查询最新状态</button>
     </div>}
     {!error && (running || !content) && <div className="video-state">
       <ol className="video-steps" aria-label="视频处理阶段">
@@ -207,8 +226,10 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
       {choose && quote ? <div className="video-transcription-options">
         {cloudAllowed && <div>
           <strong>云端快转 · 阿里云百炼 Fun-ASR</strong>
-          <p>当前分 P 时长 {videoTimeLabel(quote)}，预计占用 {videoTimeLabel(quote)} 测试额度。音轨会上传至百炼私有临时存储。</p>
-          <button type="button" className="primary" onClick={() => void retry("cloud")} disabled={busy || cooldown > 0}>
+          <p>当前分 P 时长 {videoTimeLabel(quote)}，最多预留等量测试额度。完成后优先按有效语音结算，多余预留会释放。音轨会上传至百炼私有临时存储。</p>
+          {cloudShortfall && <p>工作空间测试额度不足，可以使用本机转写。</p>}
+          <button type="button" className="primary" onClick={() => void retry("cloud")}
+            disabled={busy || cooldown > 0 || cloudShortfall}>
             {content?.videoMode === "cloud" && content.status === "failed" ? "重试云端快转" : "确认使用云端快转"}
           </button>
         </div>}

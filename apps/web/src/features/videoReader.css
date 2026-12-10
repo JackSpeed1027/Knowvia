@@ -105,6 +105,11 @@
 }
 
 .video-steps li[aria-current] { color: var(--brand); border-color: currentColor; }
+
+/* 分钟包随资料详情刷新，保持三种余额在窄屏可读。 */
+.video-allowance dl { display: flex; flex-wrap: wrap; column-gap: 28px; row-gap: 8px; margin: 12px 0 0; }
+.video-allowance dt { color: var(--muted); font-size: .86rem; }
+.video-allowance dd { margin: 0; font-size: 1.15rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .video-spin { animation: video-spin 1.4s linear infinite; }
 @keyframes video-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .video-spin { animation: none; } }

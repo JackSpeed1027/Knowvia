@@ -63,6 +63,53 @@ class PostgresStartupIT {
         }
     }
 
+    @Test
+    void upgradesExistingCloudReservationsWithoutChangingVideoContent() {
+        // 在真实 V21 表结构回放已完成、明确失败和等待供应商确认的三类旧记录。
+        String schema = "minute_pack_upgrade_it_" + UUID.randomUUID().toString().replace("-", "");
+        var user = UUID.randomUUID();
+        var space = UUID.randomUUID();
+        try (var old = start(schema, "21")) {
+            var jdbc = old.getBean(JdbcClient.class);
+            jdbc.sql("""
+                    INSERT INTO app_user(id,email,normalized_email,password_hash)
+                    VALUES (:id,'video@example.test','video@example.test','fixture')
+                    """).param("id", user).update();
+            jdbc.sql("INSERT INTO workspace(id,owner_user_id,name) VALUES (:id,:owner,'旧快转空间')")
+                    .param("id", space).param("owner", user).update();
+            for (String scenario : java.util.List.of("completed", "failed", "pending")) {
+                var resource = UUID.randomUUID();
+                jdbc.sql("""
+                        INSERT INTO resource(id,workspace_id,url,normalized_url,url_hash,title)
+                        VALUES (:id,:space,:url,:url,:title,:title)
+                        """).param("id", resource).param("space", space)
+                        .param("url", "https://example.test/" + scenario).param("title", scenario).update();
+                boolean done = "completed".equals(scenario);
+                jdbc.sql("""
+                        INSERT INTO web_content(resource_id,workspace_id,status,body,video_mode,video_phase,
+                            video_cloud_reserved_seconds,video_cloud_usage_ms,video_cloud_checkpoint)
+                        VALUES (:id,:space,:status,:body,'cloud',:phase,75,:usage,CAST(:checkpoint AS jsonb))
+                        """).param("id", resource).param("space", space).param("status", done ? "ready" : "failed")
+                        .param("body", done ? "旧视频转录" : null, java.sql.Types.VARCHAR)
+                        .param("phase", done ? "video_cloud_asr" : null, java.sql.Types.VARCHAR)
+                        .param("usage", done ? 24_500 : null, java.sql.Types.INTEGER)
+                        .param("checkpoint", "pending".equals(scenario) ? "{\"cloudState\":\"accepted\"}" : null,
+                                java.sql.Types.VARCHAR).update();
+            }
+        }
+        try (var upgraded = start(schema)) {
+            var values = upgraded.getBean(JdbcClient.class).sql("""
+                    SELECT r.title,w.video_cloud_reserved_seconds,w.video_cloud_settled_seconds,COALESCE(w.body,'') AS body
+                    FROM web_content w JOIN resource r ON r.id=w.resource_id AND r.workspace_id=w.workspace_id
+                    WHERE w.workspace_id=:space ORDER BY r.title
+                    """).param("space", space).query((row, index) -> java.util.List.of(row.getString("title"),
+                            row.getInt("video_cloud_reserved_seconds"), row.getInt("video_cloud_settled_seconds"),
+                            row.getString("body"))).list();
+            assertThat(values).containsExactly(java.util.List.of("completed", 0, 25, "旧视频转录"),
+                    java.util.List.of("failed", 0, 0, ""), java.util.List.of("pending", 75, 0, ""));
+        }
+    }
+
     private ConfigurableWebServerApplicationContext start(String schema, String target) {
         return (ConfigurableWebServerApplicationContext) new SpringApplicationBuilder(KnowviaApplication.class)
                 .web(WebApplicationType.SERVLET)
@@ -90,7 +137,13 @@ class PostgresStartupIT {
         var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version is not null and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(21);
+        assertThat(migrations).isEqualTo(22);
+        // 核验分钟包字段的中文注释已实际写入 PostgreSQL。
+        assertThat(jdbc.sql("""
+                SELECT col_description('web_content'::regclass, attnum) FROM pg_attribute
+                WHERE attrelid='web_content'::regclass
+                    AND attname IN ('video_cloud_settled_seconds','video_cloud_unresolved_seconds')
+                """).query(String.class).list()).hasSize(2).allMatch(comment -> comment != null && !comment.isBlank());
         // V21 为画面任务的每个业务字段登记中文说明。
         assertThat(jdbc.sql("""
                 SELECT count(*) FROM pg_attribute

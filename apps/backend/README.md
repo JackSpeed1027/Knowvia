@@ -58,11 +58,12 @@ Set-Location apps/backend
 $env:KNOWVIA_FUN_ASR_WORKSPACE = '<百炼北京地域工作空间 ID>'
 $env:KNOWVIA_FUN_ASR_KEY = Read-Host '百炼 API 密钥' -MaskInput
 $env:KNOWVIA_FUN_ASR_ALLOWANCE_SECONDS = '3000'
+$env:KNOWVIA_FUN_ASR_TEST_PACK_SECONDS = '3600'
 ```
 
-从同一个终端启动后端，收藏一个没有可用字幕的普通视频，在详情选择快转。使用约 40 分钟的教程验收时，为它预留至少对应的时长额度。额度是 Knowvia 部署内测的预留上限，百炼账户侧按供应商规则计费。临时存储及任务协议见 [百炼临时文件文档](https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url) 和 [Fun-ASR HTTP API](https://help.aliyun.com/en/model-studio/fun-asr-recorded-speech-recognition-http-api)。
+从同一个终端启动后端，收藏一个没有可用字幕的普通视频，在详情选择快转。`ALLOWANCE_SECONDS` 约束整套部署，`TEST_PACK_SECONDS` 配置每个空间的测试分钟包，默认 3600 秒。使用约 40 分钟的教程时，两层余额都应够预留当前分 P 的时长。测试分钟包用于 Knowvia 验收，百炼账户仍按供应商规则计费。临时存储及任务协议见 [百炼临时文件文档](https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url) 和 [Fun-ASR HTTP API](https://help.aliyun.com/en/model-studio/fun-asr-recorded-speech-recognition-http-api)。
 
-### B 站视频五步验收
+### B 站视频六步验收
 
 先按上面的 Windows 步骤启动数据库、后端和前端，在正式工作空间配置文字模型并确认 FFmpeg 可由后端进程调用。可使用 [短技术视频](https://www.bilibili.com/video/BV1Qwby6DEu1/) 和 [约 40 分钟的 Docker 教程](https://www.bilibili.com/video/BV1THKyzBER6/)。需要比较两种转写方式时，可在两个测试工作空间分别收藏同一个无可用字幕的分 P。
 
@@ -73,6 +74,9 @@ $env:KNOWVIA_FUN_ASR_ALLOWANCE_SECONDS = '3000'
 | 3. 长视频断点和后半段问答 | 用 Docker 教程选本机转写，在已有转写进度后暂停后端，再按原配置启动并等待任务恢复。处理完成后询问后半段的 Compose 或容器网络。 | 后台从已提交的检查点继续，已确认时长不丢失，引用能跳到后半段。重启后需等待原领取租约到期。 |
 | 4. 云端快转 | 按上节配置百炼，在另一个工作空间用同一个无字幕分 P 选择快转。确认前核对供应商和预计额度，观察上传、排队和转写，记录总耗时。 | 同一任务重试复用原额度与可查询的任务 ID。比较本机与云端耗时、中文技术术语和时间戳。云端失败时仍可选择本机。 |
 | 5. 图文报告 | 打开有代码演示、终端输出或架构图的视频摘要，点「生成画面报告」。如需模型说明，先保存支持图片的 OpenAI 模型（例如 `gpt-5.2`），再勾选分析画面。完成后点击时间链接，并重新打开「将摘要整理为笔记」保存到专题。 | 最多四张不同画面。核对图片与相关转录、实际帧时间、分 P 和跳转一致。看不清的内容标为待核对，失败时仍可阅读文字摘要。刷新后可重开报告和截图笔记。 |
+| 6. 转写测试分钟包 | 用两个空间分别打开无可用字幕的视频。记录各自可用余额，然后只在一个空间确认快转。刷新详情查看预留，完成后核对已用和退回差额。可把每空间测试额度设置为低于当前分 P 时长，查看不足提示，并尝试本机转写。 | 预留等于当前分 P 时长，同一任务重复确认只预留一次。成功按有效语音向上取整到秒且最多扣预留时长，缺少用量时按预留结算。明确失败释放预留，结果未知时保持原预留或通过切回本机释放空间额度。另一个空间的余额保持独立。 |
+
+自动复验失败和重复结算时，在 `apps/backend` 运行 `.\mvnw.cmd -Ppostgres-it verify`。其中分钟包用例使用本地 PostgreSQL 和模拟供应商结果，覆盖成功、明确失败、提交未知后改用本机，以及双账户隔离。
 
 图文报告支持可直接获取的 HTTPS 视频轨道，单分 P 最长 60 分钟，临时视频上限 192 MiB。刷新或换设备登录同一空间仍可查看已生成的截图。包含私有截图链接的 Markdown 在 Knowvia 中需要有效会话。
 
