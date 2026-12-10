@@ -11,17 +11,21 @@ public final class VideoSources {
     private VideoSources() {}
 
     public static Location locate(WebContentService.Content source, int paragraph) {
-        if (!"video".equals(source.kind()) || source.body() == null || source.sourceUrl() == null
-                || !SOURCE.matcher(source.sourceUrl()).matches()) return null;
+        if (!"video".equals(source.kind()) || source.body() == null || !canonical(source.sourceUrl())) return null;
         String[] paragraphs = source.body().split("\n\n", -1);
         if (paragraph < 1 || paragraph > paragraphs.length) return null;
         var match = TRANSCRIPT.matcher(paragraphs[paragraph - 1]);
         if (!match.matches()) return null;
         int seconds = Integer.parseInt(match.group(1));
         if (seconds > 86400) return null;
-        return new Location(source.sourceUrl() + "&t=" + seconds,
-                String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60), match.group(2));
+        return new Location(source.sourceUrl() + "&t=" + seconds, timestamp(seconds), match.group(2), seconds);
     }
 
-    public record Location(String url, String timestamp, String text) {}
+    public static boolean canonical(String url) { return url != null && SOURCE.matcher(url).matches(); }
+
+    public static String timestamp(int seconds) {
+        return String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60);
+    }
+
+    public record Location(String url, String timestamp, String text, int seconds) {}
 }

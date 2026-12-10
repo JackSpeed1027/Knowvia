@@ -3,6 +3,7 @@ import { ArrowUpRight, Captions, Check, Circle, Film, LoaderCircle } from "lucid
 import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
 import { ResourceDiscussion } from "./ResourceDiscussion";
 import { ResourceQuestionPanel } from "./ResourceQuestionPanel";
+import { VideoVisualReportPanel } from "./VideoVisualReportPanel";
 import { AuthRequestError } from "../services/authApi";
 import { workspaceError, type LibraryApi, type Resource, type WebContent } from "../services/libraryDebugApi";
 import type { QuestionSource } from "../services/noteApi";
@@ -231,6 +232,7 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
       <ReadingAssistancePanel key={content.bodyVersion} api={api} resourceId={resourceId}
         bodyVersion={content.bodyVersion} hasOriginalOutline={false}
         onSaveVideoSummary={() => setNoteSource({ resourceId, summaryVersion: content.bodyVersion! })}
+        visualReport={<VideoVisualReportPanel api={api} resource={resourceId} version={content.bodyVersion} />}
         onRefreshBody={refresh} videoCitation={(paragraph) => rows.find((row) => row.paragraph === paragraph)} />
       <details className="video-transcript">
         <summary>查看带时间戳的转录</summary>

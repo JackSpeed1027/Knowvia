@@ -59,6 +59,18 @@
 .video-transcription-progress progress { inline-size: min(100%, 360px); accent-color: var(--brand); }
 .video-reader .ai-summary { white-space: pre-line; }
 
+/* 窄屏保持单列，画面、标题和原视频跳转始终放在同一张卡片。 */
+.video-visual-report { margin-block-start: 24px; padding-block-start: 12px; border-top: 1px solid var(--line); }
+.video-visual-report label { display: flex; gap: 8px; align-items: baseline; margin-block: 12px; }
+.video-evidence-frames { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+.video-evidence-frames figure { margin: 0; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-width: 0; }
+.video-evidence-frames img { display: block; inline-size: 100%; max-block-size: 360px; object-fit: contain; background: var(--surface); }
+.video-evidence-frames figcaption { padding: 12px; overflow-wrap: anywhere; }
+.video-evidence-frames figcaption > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+.video-evidence-frames figcaption a { display: inline-flex; align-items: center; gap: 4px; }
+/* 图文草稿预览与正式笔记使用同一条私有图像链接，长边限制在阅读列内。 */
+.note-markdown img[src*="/visual-report/"] { max-inline-size: 100%; block-size: auto; }
+
 /* 选择项在窄屏上自然换行，并保留各自的说明和确认操作。 */
 .video-transcription-options {
   display: grid;

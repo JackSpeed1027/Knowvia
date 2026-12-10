@@ -9,6 +9,7 @@ import com.knowvia.core.webcontent.WebContentService;
 import com.knowvia.core.reading.ResourceQuestions;
 import com.knowvia.core.reading.ReadingAssistanceService;
 import com.knowvia.core.reading.TopicQuestions;
+import com.knowvia.core.reading.VideoVisualReports;
 import com.knowvia.core.webcontent.VideoSources;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -22,11 +23,13 @@ public class WorkspaceNotes {
     private final NoteRepository notes;
     private final WebContentService content;
     private final ReadingAssistanceService reading;
+    private final VideoVisualReports visualReports;
 
-    WorkspaceNotes(NoteRepository notes, WebContentService content, ReadingAssistanceService reading) {
+    WorkspaceNotes(NoteRepository notes, WebContentService content, ReadingAssistanceService reading, VideoVisualReports visualReports) {
         this.notes = notes;
         this.content = content;
         this.reading = reading;
+        this.visualReports = visualReports;
     }
 
     public List<Summary> list(UUID space) {
@@ -152,6 +155,7 @@ public class WorkspaceNotes {
         var markdown = new StringBuilder("## 视频梗概\n\n").append(result.summary()).append("\n\n## 重点");
         result.points().forEach(point -> markdown.append("\n- ").append(point.text()));
         if (result.partial()) markdown.append("\n\n本摘要仅覆盖视频转录的开头部分。");
+        visualReports.appendMarkdown(markdown, space, resource, version);
         appendCitations(markdown, citations);
         return new QuestionDraft(draftTitle(sourceTitle), markdown.toString(), sourceTitle, citations, false);
     }

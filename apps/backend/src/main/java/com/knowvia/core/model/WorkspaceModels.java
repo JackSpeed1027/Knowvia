@@ -3,6 +3,7 @@ package com.knowvia.core.model;
 import java.net.URI;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -92,6 +93,24 @@ public class WorkspaceModels {
         if (encrypted == null) throw new ChatModel.Failure("not_configured");
         // 已配置个人密钥时，鉴权或解密失败应明确反馈，不改用部署端账号计费。
         return transport.generate(provider, base(provider), choice.model(), vault.decrypt(workspace, provider, encrypted), instructions, content);
+    }
+
+    /** 视觉内测仅使用已配置的 OpenAI 视觉模型，文本模型可以保持为当前默认。 */
+    public String videoVisionModel(UUID workspace) {
+        var profile = repository.profiles(workspace).get(ModelProvider.OPENAI.id());
+        if (profile == null) return null;
+        String model = profileModel(ModelProvider.OPENAI, profile);
+        return model.matches("gpt-(?:4o(?:-mini)?|4\\.1(?:-mini|-nano)?|5\\.2)(?:-\\d{4}-\\d{2}-\\d{2})?") ? model : null;
+    }
+
+    public ChatModel.Reply analyzeVideoFrames(UUID workspace, String requestedModel, String instructions,
+                                              List<Map<String, Object>> content) throws ChatModel.Failure {
+        if (!requestedModel.equals(videoVisionModel(workspace))) throw new ChatModel.Failure("not_configured");
+        var provider = ModelProvider.OPENAI;
+        byte[] encrypted = repository.encryptedKey(workspace, provider.id());
+        if (encrypted == null) throw new ChatModel.Failure("not_configured");
+        return transport.generateVision(openAiBase, requestedModel, vault.decrypt(workspace, provider, encrypted),
+                instructions, content);
     }
 
     private ModelProvider preset(String id) throws ChatModel.Failure {

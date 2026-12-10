@@ -10,7 +10,7 @@ class VideoSourcesTest {
     void resolvesTheExactPartAndSecondFromTheRequestedParagraph() {
         var source = content("https://www.bilibili.com/video/BV1QUCCBDEAC/?p=2");
         assertThat(VideoSources.locate(source, 2)).isEqualTo(new VideoSources.Location(
-                source.sourceUrl() + "&t=75", "01:15", "第二段原始转录"));
+                source.sourceUrl() + "&t=75", "01:15", "第二段原始转录", 75));
         assertThat(VideoSources.locate(source, 3)).isNull();
     }
 

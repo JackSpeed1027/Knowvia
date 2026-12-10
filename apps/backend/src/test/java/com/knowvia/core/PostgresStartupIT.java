@@ -90,7 +90,13 @@ class PostgresStartupIT {
         var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version is not null and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(20);
+        assertThat(migrations).isEqualTo(21);
+        // V21 为画面任务的每个业务字段登记中文说明。
+        assertThat(jdbc.sql("""
+                SELECT count(*) FROM pg_attribute
+                WHERE attrelid='video_visual_report'::regclass AND attnum>0 AND NOT attisdropped
+                  AND col_description(attrelid, attnum) IS NULL
+                """).query(Long.class).single()).isZero();
         // 检查 V20 在 PostgreSQL 实际登记的字段注释，不以迁移源码中的文字代替。
         assertThat(jdbc.sql("""
                 SELECT col_description('web_content'::regclass, attnum)

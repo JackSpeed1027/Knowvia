@@ -30,6 +30,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.JsonNode;
 import com.knowvia.core.webcontent.WebPageFetcher;
+import com.knowvia.core.reading.FixtureVisualCapture;
 import com.knowvia.core.model.ChatModel;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -132,13 +133,15 @@ class AuthFlowIT {
     }
 
     private ConfigurableWebServerApplicationContext start(String schema, DeepSeekFixture provider) {
-        return (ConfigurableWebServerApplicationContext) new SpringApplicationBuilder(KnowviaApplication.class, FixturePages.class)
+        return (ConfigurableWebServerApplicationContext) new SpringApplicationBuilder(KnowviaApplication.class, FixturePages.class,
+                FixtureVisualCapture.class)
                 .profiles("local")
                 .run("--server.port=0", "--spring.flyway.schemas=" + schema,
                         "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
                         // 视频供应商调用使用离线单测；本处只测授权、排队和真实 SQL 预留规则。
                         "--knowvia.video.poll-delay-ms=3600000", "--knowvia.video.cloud.workspace=fixture",
                         "--knowvia.video.cloud.key=fixture-key", "--knowvia.video.cloud.allowance-seconds=100",
+                        "--knowvia.video.visual-poll-delay-ms=80",
                         "--knowvia.reading-assistance.poll-delay-ms=80", "--knowvia.model.deepseek-base-url=" + provider.base(),
                         "--knowvia.resource-questions.poll-delay-ms=80", "--knowvia.topic-questions.poll-delay-ms=80",
                         "--knowvia.model.openai-base-url=" + provider.base() + "openai/",
@@ -370,6 +373,7 @@ class AuthFlowIT {
         verifyOrganization(alice, own, resourceId, folder, otherFolder, bobResourceId);
         verifyWebContent(alice, own, resourceId, bobResourceId, jdbc);
         verifyCloudTranscription(alice, own, bobResourceId, jdbc);
+        verifyVisualReport(alice, bob, own, jdbc);
         verifyReadingAssistance(alice, bob, own, resourceId, jdbc);
         String questionNote = verifyResourceQuestion(alice, bob, own, resourceId);
         verifyWorkspaceNotes(alice, bob, own, resourceId, jdbc);
@@ -789,6 +793,55 @@ class AuthFlowIT {
         assertThat(json.readTree(local.body()).path("videoMode").asString()).isEqualTo("local");
         assertThat(jdbc.sql("SELECT sum(video_cloud_reserved_seconds) FROM web_content").query(Long.class).single())
                 .isEqualTo(75L);
+    }
+
+    /** 以真实租约、数据库和 HTTP 验证截图、源时间、跨账户拒绝和图文笔记草稿。 */
+    private void verifyVisualReport(Client alice, Client bob, String own, JdbcClient jdbc) throws Exception {
+        String url = "https://www.bilibili.com/video/BV1QUCCBDEAC/?p=2";
+        var saved = alice.post(own + "/resources", json.createObjectNode().put("url", url).toString(), true);
+        assertThat(saved.statusCode()).isEqualTo(201);
+        String id = json.readTree(saved.body()).path("resource").path("id").asString();
+        jdbc.sql("""
+                UPDATE web_content SET status='ready', content_kind='video', source_url=:url, body=:body
+                WHERE resource_id=:id
+                """).param("url", url).param("body", "[t=75] 终端显示部署成功。").param("id", UUID.fromString(id)).update();
+        String resource = own + "/resources/" + id;
+        String version = awaitContent(alice, resource, "ready").path("bodyVersion").asString();
+        jdbc.sql("""
+                INSERT INTO reading_assistance (workspace_id,resource_id,body_version,status,result)
+                SELECT workspace_id,resource_id,:version,'ready',CAST(:result AS jsonb)
+                FROM web_content WHERE resource_id=:id
+                """).param("version", version).param("id", UUID.fromString(id)).param("result", """
+                {"summary":"技术演示","points":[{"text":"部署结果","paragraph":1}],"navigation":[],"partial":false}
+                """).update();
+        String endpoint = resource + "/visual-report/" + version;
+        assertThat(alice.post(endpoint, "{\"analyze\":false}", false).statusCode()).isEqualTo(403);
+        assertThat(alice.post(endpoint, "{\"analyze\":false}", true).statusCode()).isEqualTo(200);
+        JsonNode report = null;
+        for (int attempt = 0; attempt < 40; attempt++) {
+            var response = alice.get(endpoint);
+            assertThat(response.statusCode()).isEqualTo(200);
+            report = json.readTree(response.body());
+            if ("ready".equals(report.path("status").asString())) break;
+            Thread.sleep(100);
+        }
+        assertThat(report.path("status").asString()).isEqualTo("ready");
+        var frame = report.path("frames").path(0);
+        assertThat(frame.path("millis").asInt()).isEqualTo(75120);
+        assertThat(frame.path("sourceUrl").asString()).isEqualTo(url + "&t=75");
+        assertThat(frame.has("jpeg")).isFalse();
+        var image = alice.get(endpoint + "/frames/0");
+        assertThat(image.statusCode()).isEqualTo(200);
+        assertThat(image.headers().firstValue("Content-Type")).contains("image/jpeg");
+        assertThat(bob.get(endpoint + "/frames/0").statusCode()).isEqualTo(404);
+        assertThat(alice.get(endpoint + "/frames/1").statusCode()).isEqualTo(404);
+        var draft = alice.get(resource + "/video-summary/" + version + "/note-draft");
+        assertThat(draft.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(draft.body()).path("markdown").asString())
+                .contains("## 画面证据", endpoint + "/frames/0", url + "&t=75");
+        assertThat(alice.post(endpoint, "{\"analyze\":false}", true).statusCode()).isEqualTo(200);
+        assertThat(jdbc.sql("SELECT attempts FROM video_visual_report WHERE resource_id=:id")
+                .param("id", UUID.fromString(id)).query(Integer.class).single()).isEqualTo(1);
     }
 
     @TestConfiguration(proxyBeanMethods = false)

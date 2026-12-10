@@ -84,6 +84,11 @@ class OpenAiCompatibleChatModel implements ChatModel {
         return generate(provider, base.resolve("chat/completions"), model, key, provider.jsonMode, instructions, content);
     }
 
+    /** 画面证据复用已配置的 OpenAI 地址和错误处理，仅此入口接受内联图片。 */
+    Reply generateVision(URI base, String model, String key, String instructions, List<Map<String, Object>> content) throws Failure {
+        return generate(ModelProvider.OPENAI, base.resolve("chat/completions"), model, key, true, instructions, content);
+    }
+
     void check(ModelProvider provider, URI base, String model, String key) throws Failure {
         // 通义千问使用真实极短请求验证模型访问。其余预设使用已公布的模型列表接口。
         if (provider == ModelProvider.QWEN) {
@@ -100,7 +105,7 @@ class OpenAiCompatibleChatModel implements ChatModel {
     }
 
     private Reply generate(ModelProvider provider, URI target, String model, String key, boolean structured,
-                           String instructions, String content)
+                           String instructions, Object content)
             throws Failure {
         if (maxOutputTokens <= 0 || timeout.isNegative() || timeout.isZero() || timeout.compareTo(Duration.ofSeconds(90)) > 0) {
             throw new Failure("not_configured");
@@ -116,7 +121,7 @@ class OpenAiCompatibleChatModel implements ChatModel {
     }
 
     private tools.jackson.databind.node.ObjectNode payload(ModelProvider provider, String model, int tokens,
-                                                          boolean structured, String instructions, String content) {
+                                                          boolean structured, String instructions, Object content) {
         var payload = json.createObjectNode();
         payload.put("model", model).put(provider.tokenField, tokens);
         payload.set("messages", json.valueToTree(List.of(Map.of("role", "system", "content", instructions),

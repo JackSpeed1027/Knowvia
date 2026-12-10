@@ -64,6 +64,14 @@ export type WebContent = {
   headings: { offset: number; level: number }[];
 };
 export type ReadingItem = { text: string; paragraph: number };
+export type VideoVisualReport = {
+  status: "not_started" | "queued" | "running" | "ready" | "failed";
+  visionModel: string | null;
+  errorCode: string | null;
+  updatedAt: string | null;
+  frames: { index: number; paragraph: number; millis: number; timestamp: string; sourceUrl: string;
+    topic: string; quote: string; description: string | null }[];
+};
 export type QuestionSelection = { paragraph: number; text: string };
 export type QuestionTurn = {
   id: string; bodyVersion: string; question: string; selection: QuestionSelection | null;
@@ -152,6 +160,13 @@ export function libraryApi(workspaceId: string) {
       run<ReadingAssistance>(`/resources/${resourceId}/reading-assistance`, "GET"),
     generateReadingAssistance: (resourceId: string, bodyVersion: string) =>
       run<ReadingAssistance>(`/resources/${resourceId}/reading-assistance`, "POST", { bodyVersion }),
+    // 图像 URL 同源且分别鉴权，轮询只读取文字和时间。
+    visualReport: (resource: string, version: string) =>
+      run<VideoVisualReport>(`/resources/${resource}/visual-report/${version}`, "GET"),
+    generateVisualReport: (resource: string, version: string, analyze: boolean) =>
+      run<VideoVisualReport>(`/resources/${resource}/visual-report/${version}`, "POST", { analyze }),
+    visualReportImage: (resource: string, version: string, index: number) =>
+      `/api/v1${base}/resources/${resource}/visual-report/${version}/frames/${index}`,
     complete: (resourceId: string, destinationFolderId: string | null) =>
       run<OrganizationResult>(`/resources/${resourceId}/complete-organization`, "POST", { destinationFolderId }),
     completeBatch: (resourceIds: string[], destinationFolderId: string | null) =>

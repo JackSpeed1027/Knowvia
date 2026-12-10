@@ -42,6 +42,12 @@ class OpenAiCompatibleChatModelTest {
             assertThat(cloudStyle.generateJson("输出 JSON", "样例").model()).isEqualTo("actual-served-model");
             assertThat(authorization.get()).isEqualTo("Bearer fixture-key");
             assertThat(json.readTree(payload.get()).path("response_format").path("type").asString()).isEqualTo("json_object");
+            // 视觉内容按兼容协议保留为结构化数组，同一个 HTTP 客户端处理鉴权。
+            var picture = java.util.Map.<String, Object>of("type", "image_url",
+                    "image_url", java.util.Map.of("url", "data:image/jpeg;base64,fixture"));
+            cloudStyle.generateVision(java.net.URI.create(base), "gpt-5.2", "fixture-key", "阅读画面", java.util.List.of(picture));
+            var item = json.readTree(payload.get()).path("messages").path(1).path("content").path(0);
+            assertThat(item.path("image_url").path("url").asString()).isEqualTo("data:image/jpeg;base64,fixture");
             assertThatThrownBy(() -> local.generateJson("输出 JSON", "空输出"))
                     .isInstanceOfSatisfying(ChatModel.Failure.class, failure -> assertThat(failure.code()).isEqualTo("model_output_empty"));
             assertThat(authorization.get()).isNull();

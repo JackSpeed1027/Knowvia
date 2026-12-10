@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { AuthRequestError } from "../services/authApi";
 import { workspaceError, type LibraryApi, type ReadingAssistance } from "../services/libraryDebugApi";
 import { modelFailureMessages, modelProviderLabels } from "../services/modelFeedback";
@@ -15,7 +15,7 @@ function apiError(failure: unknown) {
 
 /** 只在资料概览读取任务状态。离开时停止轮询，服务端任务继续运行。 */
 export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOriginalOutline, onJump, onRefreshBody,
-  videoCitation, onSaveVideoSummary }: {
+  videoCitation, onSaveVideoSummary, visualReport }: {
   api: LibraryApi;
   resourceId: string;
   bodyVersion: string;
@@ -24,6 +24,7 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
   onRefreshBody: () => void;
   videoCitation?: (paragraph: number) => { url: string; time: string } | undefined;
   onSaveVideoSummary?: () => void;
+  visualReport?: ReactNode;
 }) {
   const [view, setView] = useState<ReadingAssistance>();
   const [refresh, setRefresh] = useState(0);
@@ -131,6 +132,7 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
               })}</ul>
             </>
           )}
+          {canJump && visualReport}
         </>
       )}
     </section>
