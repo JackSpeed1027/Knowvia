@@ -80,7 +80,10 @@ public class ResourceQuestions {
     }
 
     public record Selection(int paragraph, String text) {}
-    public record Citation(int paragraph, String quote) {}
+    public record Citation(int paragraph, String quote, String sourceUrl, String timestamp) {
+        // 旧网页引文和旧 JSON 仍只有段号与原文。
+        public Citation(int paragraph, String quote) { this(paragraph, quote, null, null); }
+    }
     public record Answer(String text, List<Citation> citations, boolean partial) {}
     public record Request(UUID id, String bodyVersion, String question, Selection selection) {}
     public record Turn(UUID id, String bodyVersion, String question, Selection selection, String provider, String model,

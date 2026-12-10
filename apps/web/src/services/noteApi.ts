@@ -8,12 +8,17 @@ export type NoteExcerpt = {
   sourceTitle: string; sourceUrl: string; currentSource: boolean;
 };
 export type NoteDetail = { note: SavedNote; excerpts: NoteExcerpt[] };
-export type QuestionSource = { resourceId: string; turnId: string } | { folderId: string; turnId: string };
+export type QuestionSource = { resourceId: string; turnId: string } | { folderId: string; turnId: string }
+  | { resourceId: string; summaryVersion: string };
 export type QuestionNoteDraft = NoteFields & {
   sourceTitle?: string; folderName?: string; historicalSource?: boolean;
-  citations: { paragraph: number; quote: string; sourceTitle?: string; historicalSource?: boolean }[];
+  citations: { paragraph: number; quote: string; sourceTitle?: string; historicalSource?: boolean;
+    sourceUrl?: string | null; timestamp?: string | null }[];
 };
 const questionPath = (source: QuestionSource) => {
+  if ("summaryVersion" in source) {
+    return `/resources/${source.resourceId}/video-summary/${encodeURIComponent(source.summaryVersion)}/note-draft`;
+  }
   const parent = "folderId" in source ? `/folders/${source.folderId}` : `/resources/${source.resourceId}`;
   return `${parent}/questions/${source.turnId}/note-draft`;
 };
@@ -41,8 +46,8 @@ export function workspaceNoteApi(workspaceId: string) {
     version: (id: string, version: number) => read<NoteFields>(`/notes/${id}/versions/${version}`),
     capture: (id: string, input: Capture) => write<string>(`/resources/${id}/note-excerpts`, "POST", input),
     questionDraft: (source: QuestionSource) => read<QuestionNoteDraft>(questionPath(source)),
-    saveQuestionDraft: (source: QuestionSource, id: string, content: NoteFields) =>
-      write<SavedNote>(questionPath(source), "POST", { id, ...content }),
+    saveQuestionDraft: (source: QuestionSource, id: string, content: NoteFields, folderId?: string | null) =>
+      write<SavedNote>(questionPath(source), "POST", { id, ...content, folderId }),
   };
 }
 

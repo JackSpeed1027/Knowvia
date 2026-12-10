@@ -1,10 +1,14 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { ArrowUpRight, Captions, Check, Circle, Film, LoaderCircle } from "lucide-react";
 import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
 import { ResourceDiscussion } from "./ResourceDiscussion";
+import { ResourceQuestionPanel } from "./ResourceQuestionPanel";
 import { workspaceError, type LibraryApi, type Resource, type WebContent } from "../services/libraryDebugApi";
+import type { QuestionSource } from "../services/noteApi";
+import { videoTimeLabel, videoTranscriptSource } from "../services/videoSource";
 import "./videoReader.css";
 
+const VideoSourceDraft = lazy(() => import("./WorkspaceNotes").then((module) => ({ default: module.VideoSourceDraft })));
 const hosts = new Set(["www.bilibili.com", "m.bilibili.com", "bilibili.com", "b23.tv"]);
 const failures: Record<string, string> = {
   video_source_invalid: "请使用 B 站单个视频的分享链接。",
@@ -28,15 +32,10 @@ export function isBilibiliVideo(url: string) {
   try { return hosts.has(new URL(url).hostname); } catch { return false; }
 }
 
-function timestamp(seconds: number) {
-  const minutes = Math.floor(seconds / 60);
-  return `${String(minutes).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
-}
-
 /** 按后端段落编号映射时间。分 P 与 BV 号只从后端返回的规范来源读取。 */
 function transcript(content?: WebContent) {
   if (!content?.sourceUrl || !content.body) return [];
-  if (!/^https:\/\/www\.bilibili\.com\/video\/BV[A-Za-z0-9]{10}\/\?p=[1-9][0-9]{0,3}$/.test(content.sourceUrl)) return [];
+  if (!videoTranscriptSource(content.sourceUrl)) return [];
   const sourceUrl = content.sourceUrl;
   return content.body.split("\n\n").flatMap((paragraph, index) => {
     const matched = /^\[t=(\d+)\] (.+)$/.exec(paragraph);
@@ -44,17 +43,18 @@ function transcript(content?: WebContent) {
     const second = Number(matched[1]);
     const url = new URL(sourceUrl);
     url.searchParams.set("t", String(second));
-    return [{ paragraph: index + 1, text: matched[2], time: timestamp(second), url: url.href }];
+    return [{ paragraph: index + 1, text: matched[2], time: videoTimeLabel(second), url: url.href }];
   });
 }
 
-export function VideoReader({ api, resource, classifications, onEdit, hideOverviewHeading, onTitleChange }: {
+export function VideoReader({ api, resource, classifications, onEdit, hideOverviewHeading, onTitleChange, initialQuestionId }: {
   api: LibraryApi;
   resource: Resource;
   classifications: string[];
   onEdit?: () => void;
   hideOverviewHeading?: boolean;
   onTitleChange?: (title: string) => void;
+  initialQuestionId?: string;
 }) {
   const [content, setContent] = useState<WebContent>();
   const [error, setError] = useState("");
@@ -62,6 +62,10 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
   const [revision, setRevision] = useState(0);
   const [visible, setVisible] = useState(24);
   const [now, setNow] = useState(Date.now);
+  const [asking, setAsking] = useState(Boolean(initialQuestionId));
+  const [question, setQuestion] = useState("");
+  const [focusedQuestion, setFocusedQuestion] = useState(initialQuestionId);
+  const [noteSource, setNoteSource] = useState<QuestionSource>();
   const resourceId = resource.id;
   const title = content?.title || (resource.title.startsWith("http") ? "B 站视频" : resource.title);
   const rows = useMemo(() => transcript(content), [content]);
@@ -116,6 +120,17 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
   const progressLabel = !content ? "正在读取任务状态" : content.status === "queued" ? "等待处理"
     : phases[content.videoPhase ?? ""] ?? "正在读取视频";
   const elapsed = content?.updatedAt ? Math.max(0, Math.floor((now - Date.parse(content.updatedAt)) / 1000)) : 0;
+  if (noteSource) return <Suspense fallback={<p role="status">正在打开笔记编辑器…</p>}>
+    <VideoSourceDraft api={api} workspaceId={api.workspaceId} source={noteSource} onReturn={() => {
+      if ("turnId" in noteSource) setFocusedQuestion(noteSource.turnId);
+      setNoteSource(undefined);
+    }} />
+  </Suspense>;
+  if (asking) return <ResourceQuestionPanel api={api} resourceId={resourceId} title={title}
+    bodyVersion={ready ? content.bodyVersion ?? "" : ""} focusedQuestionId={focusedQuestion} selection={null}
+    draft={question} onDraft={setQuestion} onReturn={() => setAsking(false)}
+    onSaveVideoAnswer={(turnId) => setNoteSource({ resourceId, turnId })} />;
+
   return <section className="video-reader" aria-label="B 站视频">
     <header className="video-overview">
       <div className="video-overview-icon" aria-hidden="true"><Film size={22} /></div>
@@ -128,6 +143,7 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
         </ul>}
       </div>
       <div className="video-actions">
+        {ready && <button type="button" className="primary" onClick={() => { setFocusedQuestion(undefined); setAsking(true); }}>就这条视频提问</button>}
         <a className="button-like" href={resource.url} target="_blank" rel="noreferrer">打开原视频 <ArrowUpRight size={15} /></a>
         {onEdit && <button type="button" onClick={onEdit}>编辑分类</button>}
       </div>
@@ -156,7 +172,8 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
     {ready && content.bodyVersion && <>
       <p className="video-source-tag"><Captions size={16} /> {content.videoPhase === "video_subtitle" ? "来源字幕" : "本机语音转写"} · {rows.length} 段</p>
       <ReadingAssistancePanel key={content.bodyVersion} api={api} resourceId={resourceId}
-        bodyVersion={content.bodyVersion} hasOriginalOutline={false} onJump={() => {}}
+        bodyVersion={content.bodyVersion} hasOriginalOutline={false}
+        onSaveVideoSummary={() => setNoteSource({ resourceId, summaryVersion: content.bodyVersion! })}
         onRefreshBody={refresh} videoCitation={(paragraph) => rows.find((row) => row.paragraph === paragraph)} />
       <details className="video-transcript">
         <summary>查看带时间戳的转录</summary>

@@ -7,7 +7,9 @@ import java.util.UUID;
 
 import com.knowvia.core.webcontent.WebContentService;
 import com.knowvia.core.reading.ResourceQuestions;
+import com.knowvia.core.reading.ReadingAssistanceService;
 import com.knowvia.core.reading.TopicQuestions;
+import com.knowvia.core.webcontent.VideoSources;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -19,10 +21,12 @@ import org.springframework.web.server.ResponseStatusException;
 public class WorkspaceNotes {
     private final NoteRepository notes;
     private final WebContentService content;
+    private final ReadingAssistanceService reading;
 
-    WorkspaceNotes(NoteRepository notes, WebContentService content) {
+    WorkspaceNotes(NoteRepository notes, WebContentService content, ReadingAssistanceService reading) {
         this.notes = notes;
         this.content = content;
+        this.reading = reading;
     }
 
     public List<Summary> list(UUID space) {
@@ -57,11 +61,7 @@ public class WorkspaceNotes {
         var markdown = new StringBuilder("## 问题\n\n").append(turn.question())
                 .append("\n\n## 回答\n\n").append(answer.text());
         if (!answer.citations().isEmpty()) {
-            markdown.append("\n\n## 原文依据");
-            for (var citation : answer.citations()) {
-                markdown.append("\n\n第 ").append(citation.paragraph()).append(" 段\n\n> ")
-                        .append(citation.quote().replace("\n", "\n> "));
-            }
+            appendCitations(markdown, answer.citations());
         }
         return new QuestionDraft(draftTitle(turn.question()), markdown.toString(), displayTitle(sourceTitle, source),
                 answer.citations(), !turn.bodyVersion().equals(source.bodyVersion()));
@@ -123,25 +123,78 @@ public class WorkspaceNotes {
 
     @Transactional
     public Note saveQuestionDraft(UUID space, UUID resource, String sourceTitle, String url,
-                                  ResourceQuestions.Turn turn, Create input) {
+                                  ResourceQuestions.Turn turn, SourceCreate input) {
         if (input.id() == null) throw invalid();
         var answer = completedAnswer(turn);
         // 同一草稿重复提交命中同一笔记，但不同资料、问答或草稿使用独立标识。
         UUID noteId = derivedId("question-note:" + resource + ":" + turn.id() + ":" + input.id());
-        var inserted = notes.create(space, noteId, title(input.title()), markdown(input.markdown()));
+        return saveSourceDraft(space, resource, noteId, turn.bodyVersion(), sourceTitle, url, answer.citations(), input);
+    }
+
+    public QuestionDraft videoSummaryDraft(UUID space, UUID resource, String version, String title) {
+        var source = content.read(space, resource);
+        var view = reading.read(space, resource);
+        if (!"video".equals(source.kind()) || !version.equals(source.bodyVersion())
+                || !version.equals(view.currentBodyVersion()) || !"ready".equals(view.status()) || view.result() == null) {
+            throw conflict();
+        }
+        var result = view.result();
+        var citations = result.points().stream().flatMap(point -> {
+            var position = VideoSources.locate(source, point.paragraph());
+            if (position == null) return java.util.stream.Stream.empty();
+            String quote = position.text().codePoints().limit(200).collect(StringBuilder::new,
+                    StringBuilder::appendCodePoint, StringBuilder::append).toString();
+            return java.util.stream.Stream.of(new ResourceQuestions.Citation(point.paragraph(), quote,
+                    position.url(), position.timestamp()));
+        }).distinct().toList();
+        if (citations.isEmpty()) throw conflict();
+        String sourceTitle = displayTitle(title, source);
+        var markdown = new StringBuilder("## 视频梗概\n\n").append(result.summary()).append("\n\n## 重点");
+        result.points().forEach(point -> markdown.append("\n- ").append(point.text()));
+        if (result.partial()) markdown.append("\n\n本摘要仅覆盖视频转录的开头部分。");
+        appendCitations(markdown, citations);
+        return new QuestionDraft(draftTitle(sourceTitle), markdown.toString(), sourceTitle, citations, false);
+    }
+
+    @Transactional
+    public Note saveVideoSummaryDraft(UUID space, UUID resource, String version, String sourceTitle, String url, SourceCreate input) {
+        if (input.id() == null) throw invalid();
+        // 结果过期时拒绝创建；已完成的原请求仍可幂等返回。
+        UUID noteId = derivedId("video-summary-note:" + resource + ":" + version + ":" + input.id());
+        var existing = notes.find(space, noteId);
+        if (existing.isPresent()) return existing.get();
+        var draft = videoSummaryDraft(space, resource, version, sourceTitle);
+        return saveSourceDraft(space, resource, noteId, version, draft.sourceTitle(), url, draft.citations(), input);
+    }
+
+    private Note saveSourceDraft(UUID space, UUID resource, UUID noteId, String version, String sourceTitle, String url,
+                                 List<ResourceQuestions.Citation> citations, SourceCreate input) {
+        // 目标专题由控制器验证归属；专题、笔记首版本和引文在同一事务写入。
+        var inserted = notes.create(space, input.folderId(), noteId, title(input.title()), markdown(input.markdown()));
         if (inserted.isEmpty()) return note(space, noteId);
         var saved = inserted.get();
         notes.snapshot(space, saved);
-        if (answer.citations().isEmpty()) return saved;
+        if (citations.isEmpty()) return saved;
         String capturedTitle = displayTitle(sourceTitle, content.read(space, resource));
         // 只持久化服务端已核验的引文。它们保留原正文版本，即使正文后来更新。
-        for (int index = 0; index < answer.citations().size(); index++) {
-            var citation = answer.citations().get(index);
-            var excerpt = new Excerpt(resource, derivedId("question-excerpt:" + noteId + ":" + index), turn.bodyVersion(),
-                    citation.paragraph(), citation.quote(), capturedTitle, url, false);
+        for (int index = 0; index < citations.size(); index++) {
+            var citation = citations.get(index);
+            var excerpt = new Excerpt(resource, derivedId("question-excerpt:" + noteId + ":" + index), version,
+                    citation.paragraph(), citation.quote(), capturedTitle,
+                    citation.sourceUrl() == null ? url : citation.sourceUrl(), false);
             if (!notes.append(space, noteId, excerpt)) throw conflict();
         }
         return note(space, noteId);
+    }
+
+    private static void appendCitations(StringBuilder markdown, List<ResourceQuestions.Citation> citations) {
+        markdown.append("\n\n## 原文依据");
+        for (var citation : citations) {
+            markdown.append("\n\n");
+            if (citation.sourceUrl() == null) markdown.append("第 ").append(citation.paragraph()).append(" 段");
+            else markdown.append("[").append(citation.timestamp()).append("](").append(citation.sourceUrl()).append(")");
+            markdown.append("\n\n> ").append(citation.quote().replace("\n", "\n> "));
+        }
     }
 
     private static ResourceQuestions.Answer completedAnswer(ResourceQuestions.Turn turn) {
@@ -233,6 +286,7 @@ public class WorkspaceNotes {
     public record Summary(UUID id, String title, long version, OffsetDateTime updatedAt) {}
     public record Detail(Note note, List<Excerpt> excerpts) {}
     public record Create(UUID id, String title, String markdown) {}
+    public record SourceCreate(UUID id, String title, String markdown, UUID folderId) {}
     public record Edit(long version, String title, String markdown) {}
     public record VersionSummary(long version, OffsetDateTime savedAt) {}
     public record Snapshot(String title, String markdown) {}

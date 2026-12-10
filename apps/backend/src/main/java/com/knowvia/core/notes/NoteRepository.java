@@ -96,7 +96,7 @@ class NoteRepository {
 
     List<Excerpt> excerpts(UUID space, UUID id) {
         return jdbc.sql("""
-                SELECT e.*, COALESCE(w.status='ready' AND w.content_kind='article' AND
+                SELECT e.*, COALESCE(w.status='ready' AND w.content_kind IN ('article', 'video') AND
                     encode(sha256(convert_to(w.body,'UTF8')),'hex')=e.body_version,false) AS current_source
                 FROM workspace_note_excerpt e LEFT JOIN web_content w
                     ON (w.workspace_id,w.resource_id)=(e.workspace_id,e.resource_id)

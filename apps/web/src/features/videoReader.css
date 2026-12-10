@@ -6,7 +6,9 @@
 }
 
 /* 独立资料页的通用眉标题只描述网页；视频卡片已有自己的来源标识。 */
-.resource-detail-page:has(.video-reader) .workspace-eyebrow { display: none; }
+.resource-detail-page:has(.video-reader, [data-video-source]) .workspace-eyebrow { display: none; }
+.resource-detail-page .resource-questions[data-video-source] > p:first-of-type { display: none; }
+.notes-workspace[data-video-source] article.note-markdown { min-height: 0; }
 
 .video-overview, .video-state, .video-transcript, .video-reader > .reading-assistance {
   padding: clamp(16px, 4vw, 28px);

@@ -3,6 +3,7 @@ package com.knowvia.core.reading;
 import com.knowvia.core.model.ChatModel;
 import com.knowvia.core.model.WorkspaceModels;
 import com.knowvia.core.webcontent.WebContentService;
+import com.knowvia.core.webcontent.VideoSources;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -42,9 +43,25 @@ class ResourceQuestionWorker {
             var input = prompt.prepare(source.body(), turn);
             var choice = new WorkspaceModels.Choice(turn.provider(), turn.model());
             var reply = models.generate(job.workspace(), choice, ResourceQuestionPrompt.INSTRUCTIONS, input.json());
-            questions.finish(job, prompt.validate(reply.text(), input), reply.model(), null);
+            var answer = prompt.validate(reply.text(), input);
+            if ("video".equals(source.kind())) answer = locateVideo(answer, source);
+            questions.finish(job, answer, reply.model(), null);
         } catch (ChatModel.Failure failure) {
             questions.finish(job, null, null, failure);
         }
+    }
+
+    private static ResourceQuestions.Answer locateVideo(ResourceQuestions.Answer answer, WebContentService.Content source) {
+        // 验证通过的文字再匹配时间戳。只有时间标记、没有实际语音的引用不算证据。
+        var citations = answer.citations().stream().flatMap(citation -> {
+            var location = VideoSources.locate(source, citation.paragraph());
+            String quote = citation.quote().replaceFirst("^\\[t=\\d{1,5}]\\s*", "");
+            return location != null && !quote.isBlank() && location.text().contains(quote)
+                    ? java.util.stream.Stream.of(new ResourceQuestions.Citation(citation.paragraph(), quote,
+                        location.url(), location.timestamp())) : java.util.stream.Stream.empty();
+        }).toList();
+        return citations.isEmpty()
+                ? new ResourceQuestions.Answer("当前提供的转录没有足够证据回答这个问题。", citations, answer.partial())
+                : new ResourceQuestions.Answer(answer.text(), citations, answer.partial());
     }
 }

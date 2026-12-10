@@ -61,7 +61,8 @@ export type QuestionSelection = { paragraph: number; text: string };
 export type QuestionTurn = {
   id: string; bodyVersion: string; question: string; selection: QuestionSelection | null;
   provider: string; model: string; status: "queued" | "running" | "ready" | "failed";
-  answer: { text: string; citations: { paragraph: number; quote: string }[]; partial: boolean } | null;
+  answer: { text: string; citations: { paragraph: number; quote: string; sourceUrl?: string | null;
+    timestamp?: string | null }[]; partial: boolean } | null;
   errorCode: string | null; createdAt: string; updatedAt: string; retryAt: string | null; retryable: boolean;
 };
 export type QuestionHistory = { turns: QuestionTurn[]; nextCursor: string | null; configured: boolean };
@@ -103,6 +104,7 @@ export function libraryApi(workspaceId: string) {
   }
 
   return {
+    workspaceId,
     notes: workspaceNoteApi(workspaceId),
     discussion: discussionApi(workspaceId),
     search: async (q: string, type: SearchFilter, signal: AbortSignal): Promise<SearchResults> => {

@@ -5,7 +5,7 @@ import { modelFailureMessages, modelProviderLabels } from "../services/modelFeed
 
 /** 单篇问题列表由服务端恢复。网络重发沿用相同请求 ID，避免重复调用模型。 */
 export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, selection, draft, onDraft, focusedQuestionId,
-  onClearSelection, onReturn, onJump }: {
+  onClearSelection, onReturn, onJump, onSaveVideoAnswer }: {
   api: LibraryApi;
   resourceId: string;
   bodyVersion: string;
@@ -13,9 +13,10 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
   selection: QuestionSelection | null;
   draft: string;
   onDraft: (text: string) => void;
-  onClearSelection: () => void;
+  onClearSelection?: () => void;
   onReturn: () => void;
-  onJump: (paragraph: number) => void;
+  onJump?: (paragraph: number) => void;
+  onSaveVideoAnswer?: (turnId: string) => void;
   focusedQuestionId?: string;
 }) {
   const [history, setHistory] = useState<QuestionHistory>();
@@ -112,15 +113,16 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
       const { body } = await api.askQuestion(resourceId, id, bodyVersion, question, selection);
       submitted.current = null;
       onDraft("");
-      onClearSelection();
+      onClearSelection?.();
       update(body);
     });
   }
 
   return (
-    <section className="web-reader resource-questions" aria-label="单篇资料问答">
-      <button type="button" onClick={onReturn}>返回资料</button>
-      <h2>就这篇资料提问</h2>
+    <section className="web-reader resource-questions" data-video-source={onSaveVideoAnswer ? "" : undefined}
+      aria-label={onSaveVideoAnswer ? "视频问答" : "单篇资料问答"}>
+      <button type="button" onClick={onReturn}>{onSaveVideoAnswer ? "返回视频摘要" : "返回资料"}</button>
+      <h2>{onSaveVideoAnswer ? "就这条视频提问" : "就这篇资料提问"}</h2>
       <p className="resource-meta">{title}</p>
       {bodyVersion ? <form className="question-composer" onSubmit={ask}>
         {selection && <div className="question-selection">
@@ -130,9 +132,10 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
         </div>}
         <label htmlFor={`question-${resourceId}`}>你的问题</label>
         <textarea ref={composer} id={`question-${resourceId}`} rows={3} required maxLength={600}
-          placeholder="例如：这篇文章用什么证据支持它的结论？" value={draft} readOnly={busy}
+          placeholder={onSaveVideoAnswer ? "例如：视频里为什么要先设置环境变量？" : "例如：这篇文章用什么证据支持它的结论？"} value={draft} readOnly={busy}
           onChange={(event) => onDraft(event.target.value)} />
-        <p className="resource-meta">发送后，问题和这篇资料的相关正文会交给当前配置的模型服务。</p>
+        <p className="resource-meta">{onSaveVideoAnswer ? "发送后，问题和视频转录片段会交给当前配置的模型服务。"
+          : "发送后，问题和这篇资料的相关正文会交给当前配置的模型服务。"}</p>
         <div className="bar">
           <button type="submit" className="primary" disabled={busy || !draft.trim() || !history?.configured || hasPending}>
             {hasPending ? "已有问题处理中" : busy ? "处理中…" : "发送问题"}
@@ -167,14 +170,18 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
                 <p className="question-answer">{turn.answer.text}</p>
                 {turn.answer.partial && <small className="resource-meta">本次回答依据提供给模型的部分正文。</small>}
                 {!current && <p className="resource-meta">回答基于旧版正文，保留引文供核对。</p>}
+                {onSaveVideoAnswer && turn.status === "ready" && turn.answer.citations.length > 0 &&
+                  <button type="button" onClick={() => onSaveVideoAnswer(turn.id)}>将回答整理为笔记</button>}
                 {turn.answer.citations.length > 0 && <details className="question-citations" open>
                   <summary>原文依据（{turn.answer.citations.length}）</summary>
-                  <ul>{turn.answer.citations.map(({ paragraph, quote }) => <li key={`${paragraph}-${quote}`}>
+                  <ul>{turn.answer.citations.map(({ paragraph, quote, sourceUrl, timestamp }) => <li key={`${paragraph}-${quote}`}>
                     <blockquote>{quote}</blockquote>
-                    {current && <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button>}
+                    {sourceUrl && timestamp
+                      ? <a className="video-time-link" href={sourceUrl} target="_blank" rel="noreferrer">回看 {timestamp} ↗</a>
+                      : current && onJump && <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button>}
                   </li>)}</ul>
                 </details>}
-                {turn.status === "ready" && <a className="note-action" href={`#/notes/from-question/${resourceId}/${turn.id}`}>整理为笔记</a>}
+                {!onSaveVideoAnswer && turn.status === "ready" && <a className="note-action" href={`#/notes/from-question/${resourceId}/${turn.id}`}>整理为笔记</a>}
               </>}
             </li>
           );

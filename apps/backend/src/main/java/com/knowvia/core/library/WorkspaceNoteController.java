@@ -83,8 +83,24 @@ class WorkspaceNoteController {
 
     @PostMapping("/resources/{resource}/questions/{turn}/note-draft")
     Note saveQuestionDraft(@PathVariable UUID space, @PathVariable UUID resource, @PathVariable UUID turn,
-                           @RequestBody Create input, Authentication auth) {
+                           @RequestBody SourceCreate input, Authentication auth) {
         var source = library.detail(space, auth.getName(), resource).resource();
+        if (input.folderId() != null) library.requireFolder(space, input.folderId());
         return notes.saveQuestionDraft(space, resource, source.title(), source.url(), questions.get(space, resource, turn), input);
+    }
+
+    @GetMapping("/resources/{resource}/video-summary/{version}/note-draft")
+    QuestionDraft videoSummaryDraft(@PathVariable UUID space, @PathVariable UUID resource,
+                                    @PathVariable String version, Authentication auth) {
+        var source = library.detail(space, auth.getName(), resource).resource();
+        return notes.videoSummaryDraft(space, resource, version, source.title());
+    }
+
+    @PostMapping("/resources/{resource}/video-summary/{version}/note-draft")
+    Note saveVideoSummaryDraft(@PathVariable UUID space, @PathVariable UUID resource, @PathVariable String version,
+                               @RequestBody SourceCreate input, Authentication auth) {
+        var source = library.detail(space, auth.getName(), resource).resource();
+        if (input.folderId() != null) library.requireFolder(space, input.folderId());
+        return notes.saveVideoSummaryDraft(space, resource, version, source.title(), source.url(), input);
     }
 }

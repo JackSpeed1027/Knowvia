@@ -14,14 +14,16 @@ function apiError(failure: unknown) {
 }
 
 /** 只在资料概览读取任务状态。离开时停止轮询，服务端任务继续运行。 */
-export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOriginalOutline, onJump, onRefreshBody, videoCitation }: {
+export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOriginalOutline, onJump, onRefreshBody,
+  videoCitation, onSaveVideoSummary }: {
   api: LibraryApi;
   resourceId: string;
   bodyVersion: string;
   hasOriginalOutline: boolean;
-  onJump: (paragraph: number) => void;
+  onJump?: (paragraph: number) => void;
   onRefreshBody: () => void;
   videoCitation?: (paragraph: number) => { url: string; time: string } | undefined;
+  onSaveVideoSummary?: () => void;
 }) {
   const [view, setView] = useState<ReadingAssistance>();
   const [refresh, setRefresh] = useState(0);
@@ -104,6 +106,7 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
       )}
       {result && (
         <>
+          {canJump && onSaveVideoSummary && <button type="button" onClick={onSaveVideoSummary}>将摘要整理为笔记</button>}
           {result.partial && <p className="resource-meta">{videoCitation
             ? "转录较长，本次摘要覆盖视频开头的部分内容。"
             : "正文较长，本次结果覆盖正文开头的部分内容。"}</p>}
@@ -114,7 +117,7 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
             const citation = canJump ? videoCitation?.(paragraph) : undefined;
             return <li key={index}>{text}{citation
               ? <> <a className="video-time-link" href={citation.url} target="_blank" rel="noreferrer">{citation.time} ↗</a></>
-              : canJump && !videoCitation && <> <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button></>
+              : canJump && onJump && <> <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button></>
             }</li>;
           })}</ul>
           {!hasOriginalOutline && result.navigation.length > 0 && canJump && (
@@ -124,7 +127,7 @@ export function ReadingAssistancePanel({ api, resourceId, bodyVersion, hasOrigin
                 const citation = videoCitation?.(paragraph);
                 return <li key={index}>{citation
                   ? <a className="video-time-link" href={citation.url} target="_blank" rel="noreferrer">{citation.time} · {text} ↗</a>
-                  : !videoCitation ? <button type="button" onClick={() => onJump(paragraph)}>{text}</button> : text}</li>;
+                  : onJump ? <button type="button" onClick={() => onJump(paragraph)}>{text}</button> : text}</li>;
               })}</ul>
             </>
           )}
