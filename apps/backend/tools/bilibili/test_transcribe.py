@@ -1,11 +1,41 @@
 """视频链接约束和字幕降级的离线回归测试。"""
 
 import unittest
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from transcribe import SourceError, caption_segments, normalize_video, parse_timed_text
+from transcribe import SourceError, caption_segments, media_digest, normalize_video, parse_timed_text, read_checkpoint, resume_audio
 
 
 class VideoSourceTest(unittest.TestCase):
+    def test_cached_audio_resumes_without_resolving_the_original_url(self):
+        with TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            audio = folder / "cached.audio"
+            audio.write_bytes(b"exact audio bytes")
+            url = "https://www.bilibili.com/video/BV1QUCCBDEAC/?p=2"
+            media = {"requestUrl": url, "sourceUrl": url, "duration": 2367.5, "title": "分 P", "author": "", "description": ""}
+            saved = {"fingerprint": media_digest(audio) + ":small", "media": media, "completed": 120, "total": 2368}
+            (folder / "resume.json").write_text(json.dumps(saved), encoding="utf-8")
+            with patch("transcribe.transcribe_audio", return_value=[{"second": 120, "text": "原始声音"}]) as engine:
+                result = resume_audio(audio, url, folder, "small")
+                self.assertEqual(result["segments"][0]["second"], 120)
+                self.assertEqual(result["sourceUrl"], url)
+                engine.assert_called_once()
+            audio.write_bytes(b"changed media")
+            self.assertIsNone(resume_audio(audio, url, folder, "small"))
+
+    def test_only_resumes_matching_media_and_model(self):
+        with TemporaryDirectory() as temporary:
+            path = Path(temporary) / "checkpoint.json"
+            valid = {"fingerprint": "media-A:small", "total": 2368, "completed": 120, "segments": []}
+            path.write_text(json.dumps(valid), encoding="utf-8")
+            self.assertEqual(read_checkpoint(path, "media-A:small", 2368), valid)
+            self.assertEqual(read_checkpoint(path, "media-B:small", 2368)["completed"], 0)
+            self.assertEqual(read_checkpoint(path, "media-A:medium", 2368)["completed"], 0)
+
     def test_preserves_part_and_removes_tracking_parameters(self):
         canonical, part = normalize_video("https://m.bilibili.com/video/BV1QUCCBDEAC/?p=2&share_id=ignored")
         self.assertEqual(canonical, "https://www.bilibili.com/video/BV1QUCCBDEAC/?p=2")

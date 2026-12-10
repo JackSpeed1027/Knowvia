@@ -48,7 +48,7 @@ Set-Location apps/backend
 
 如从其他目录启动 JAR，将 `KNOWVIA_VIDEO_SCRIPT` 指向仓库内 `apps/backend/tools/bilibili/transcribe.py` 的绝对路径。语音模型默认 `small`，可用 `KNOWVIA_VIDEO_ASR_MODEL` 指定已下载的模型。适配器固定使用 yt-dlp 2026.12.6 和 faster-whisper 1.2.1，可分别更新并用相同视频回归；它们的上游许可分别见 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 和 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)。
 
-普通视频支持 BV/AV 链接、能展开到视频的 b23.tv 短链和指定分 P。当前本地转写上限为 20 分钟。付费、失效或没有可用音轨的链接保留收藏并显示失败原因。摘要超出当前模型输入范围时，界面会标明仅覆盖开头。测试时可收藏 [VideoToNo 演示视频](https://www.bilibili.com/video/BV1Qwby6DEu1/) 并从收件箱打开资料。
+普通视频支持 BV/AV 链接、能展开到视频的 b23.tv 短链和指定分 P，单 P 上限为 60 分钟。每完成两分钟音轨就持久化一个转写检查点；重试优先使用同一资料的一天期本地临时音轨，完成后清除缓存。缓存过期时会重新获取音轨，文件指纹一致仍可继续。长视频摘要按时段生成，问答在全片中匹配片段。验收时可用 [短视频](https://www.bilibili.com/video/BV1Qwby6DEu1/) 和 [约 40 分钟的 Docker 教程](https://www.bilibili.com/video/BV1THKyzBER6/) 检查两个流程。
 
 ## B2 本地邮件与账户验收
 

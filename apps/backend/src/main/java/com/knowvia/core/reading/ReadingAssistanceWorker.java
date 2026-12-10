@@ -40,11 +40,31 @@ class ReadingAssistanceWorker {
             var choice = job.provider() == null ? model.choice(job.workspace())
                     : new WorkspaceModels.Choice(job.provider(), job.requestedModel());
             if (choice == null) throw new ChatModel.Failure("not_configured");
-            var input = prompt.prepare(source.body(), source.headings().isEmpty());
-            if (!jobs.phase(job, choice, "waiting_model")) return;
-            var reply = model.generate(job.workspace(), choice, input.instructions(), input.jsonContent());
-            if (!jobs.phase(job, choice, "validating")) return;
-            jobs.finish(job, prompt.validate(reply.text(), input), reply.model(), null);
+            var inputs = "video".equals(source.kind()) ? prompt.prepareVideo(source.body()) : java.util.List.of(
+                    new ReadingPrompt.VideoInput(0, prompt.prepare(source.body(), source.headings().isEmpty())));
+            // 每个视频时段独立核验段号。全部处理成功后一次性发布完整摘要。
+            if (inputs.size() > 12) throw new ChatModel.Failure("reading_input_too_large");
+            var summaries = new java.util.ArrayList<String>();
+            var points = new java.util.ArrayList<ReadingAssistanceService.Item>();
+            var navigation = new java.util.ArrayList<ReadingAssistanceService.Item>();
+            String providerModel = null;
+            boolean partial = false;
+            for (var section : inputs) {
+                var input = section.input();
+                if (!jobs.phase(job, choice, "waiting_model")) return;
+                var reply = model.generate(job.workspace(), choice, input.instructions(), input.jsonContent());
+                if (!jobs.phase(job, choice, "validating")) return;
+                var result = prompt.validate(reply.text(), input);
+                summaries.add(inputs.size() == 1 ? result.summary()
+                        : String.format(java.util.Locale.ROOT, "%02d:%02d · %s",
+                            section.startSecond() / 60, section.startSecond() % 60, result.summary()));
+                points.addAll(result.points().stream().limit(inputs.size() > 1 ? 2 : 6).toList());
+                navigation.addAll(result.navigation().stream().limit(inputs.size() > 1 ? 2 : 8).toList());
+                partial |= result.partial();
+                providerModel = reply.model();
+            }
+            jobs.finish(job, new ReadingAssistanceService.Result(String.join("\n\n", summaries), points, navigation, partial),
+                    providerModel, null);
         } catch (ChatModel.Failure failure) {
             jobs.finish(job, null, null, failure);
         }

@@ -17,7 +17,7 @@ const failures: Record<string, string> = {
   video_source_timeout: "取源或转写超过等待时间，可以稍后重试。",
   video_audio_unavailable: "B 站未返回可转写的音轨，视频可能要求登录、付费或已经不可用。",
   video_audio_incomplete: "仅取得部分音轨，无法生成完整视频摘要。",
-  video_duration_limit: "这条视频没有可用字幕，且超过本机 20 分钟转写上限。可选择较短的分 P。",
+  video_duration_limit: "当前分 P 超过 60 分钟的处理上限。可选择较短的分 P。",
   video_tools_unavailable: "本机的视频工具尚未配置。",
   video_model_unavailable: "本地语音模型未就绪，安装模型后可重试。",
   video_no_speech: "没有识别到可读字幕或语音。",
@@ -120,6 +120,8 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
   const progressLabel = !content ? "正在读取任务状态" : content.status === "queued" ? "等待处理"
     : phases[content.videoPhase ?? ""] ?? "正在读取视频";
   const elapsed = content?.updatedAt ? Math.max(0, Math.floor((now - Date.parse(content.updatedAt)) / 1000)) : 0;
+  const processed = content?.videoCompletedSeconds ?? 0;
+  const total = content?.videoTotalSeconds ?? 0;
   if (noteSource) return <Suspense fallback={<p role="status">正在打开笔记编辑器…</p>}>
     <VideoSourceDraft api={api} workspaceId={api.workspaceId} source={noteSource} onReturn={() => {
       if ("turnId" in noteSource) setFocusedQuestion(noteSource.turnId);
@@ -160,11 +162,16 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
       </ol>
       <strong role="status">{progressLabel}</strong>
       {elapsed > 0 && <span className="video-elapsed">当前阶段已等待 {elapsed} 秒</span>}
+      {total > 0 && <div className="video-transcription-progress">
+        <span>已完成 {videoTimeLabel(processed)} / {videoTimeLabel(total)}</span>
+        <progress aria-label="已完成的转写时长" value={processed} max={total} />
+      </div>}
       <p>可以离开此页，处理会在后台继续。</p>
     </div>}
     {!error && canStart && <div className="video-state">
       <h3>{content?.errorCode ? "暂时无法生成视频摘要" : "准备分析这个视频"}</h3>
       <p>{content?.errorCode ? (failures[content.errorCode] ?? "视频处理未完成，可以重试。") : "将先尝试获取字幕，无字幕时使用本机转写。"}</p>
+      {processed > 0 && <p>已保留前 {videoTimeLabel(processed)} 的转写。重试会优先复用本机音轨，从断点继续。</p>}
       <button type="button" className="primary" onClick={() => void retry()} disabled={busy || cooldown > 0}>
         {busy ? "正在提交…" : cooldown ? `${cooldown} 秒后可重试` : content?.errorCode ? "重试获取" : "开始分析"}
       </button>

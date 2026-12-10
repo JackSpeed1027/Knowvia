@@ -21,6 +21,7 @@ export const modelFailureMessages: Record<string, string> = {
   model_output_truncated: "模型输出在完成前已截断，请重试。",
   model_response_format: "模型服务返回了无法读取的响应，请重试。",
   reading_output_format: "模型未按要求生成梗概，请重试。",
+  reading_input_too_large: "转录文字超出本次可分析范围，可选择更短的分 P。",
   reading_references_missing: "模型未提供可定位到正文的重点，请重试。",
   not_configured: "当前工作空间没有可用的模型配置。",
   credential_unavailable: "无法读取工作空间的 API 密钥，请检查服务器加密配置。",

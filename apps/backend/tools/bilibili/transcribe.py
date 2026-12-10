@@ -1,14 +1,19 @@
 """仅处理规范 B 站视频链接，向核心后端返回字幕或带时间戳的本地转写。"""
 
 import json
+import hashlib
+import math
 import re
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-MAX_SECONDS = 1200
+MAX_SECONDS = 3600
+CHUNK_SECONDS = 120
 MAX_CAPTION_BYTES = 2 * 1024 * 1024
 VIDEO_PATH = re.compile(r"/video/(BV[A-Za-z0-9]{10}|av[0-9]{1,20})/?")
 SHORT_PATH = re.compile(r"/[A-Za-z0-9]{1,24}/?")
@@ -113,17 +118,114 @@ def phase(folder, name):
     (folder / "phase").write_text(name, encoding="ascii")
 
 
-def transcribe(url, folder, model_name):
-    import numpy as np
-    import yt_dlp
-    from faster_whisper import WhisperModel
+def read_checkpoint(path, fingerprint, total):
+    """只有同一音轨字节、同一模型和切分方式的检查点才能继续。"""
+    empty = {"fingerprint": fingerprint, "completed": 0, "total": total, "segments": []}
+    if not path.is_file():
+        return empty
+    try:
+        old = json.loads(path.read_text(encoding="utf-8"))
+        completed = old.get("completed")
+        if (old.get("fingerprint") == fingerprint and old.get("total") == total
+                and type(completed) is int and 0 <= completed <= total
+                and (completed == total or completed % CHUNK_SECONDS == 0)
+                and isinstance(old.get("segments"), list)):
+            return old
+    except (ValueError, AttributeError, OSError):
+        pass
+    return empty
 
+
+def publish_checkpoint(folder, checkpoint):
+    pending = folder / "checkpoint.next"
+    pending.write_text(json.dumps(checkpoint, ensure_ascii=False), encoding="utf-8")
+    pending.replace(folder / "checkpoint.json")
+
+
+def media_digest(audio):
+    with audio.open("rb") as media:
+        return hashlib.file_digest(media, "sha256").hexdigest()
+
+
+def transcribe_audio(audio, folder, model_name, duration, metadata=None, digest=None):
+    import numpy as np
+    from faster_whisper import WhisperModel
+    from faster_whisper.version import __version__
+
+    digest = digest or media_digest(audio)
+    # 指纹变化就重新转写。字节相同也需要相同模型版本与处理参数。
+    fingerprint = f"{digest}:{model_name}:{__version__}:cpu-int8-vad:{CHUNK_SECONDS}:v1"
+    total = math.ceil(duration)
+    checkpoint = read_checkpoint(folder / "resume.json", fingerprint, total)
+    if metadata is not None:
+        checkpoint["media"] = metadata
+    publish_checkpoint(folder, checkpoint)
+    if checkpoint["completed"] == total:
+        return checkpoint["segments"]
+    try:
+        model = WhisperModel(model_name, device="cpu", compute_type="int8", local_files_only=True)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise SourceError("video_model_unavailable") from error
+    for offset in range(checkpoint["completed"], total, CHUNK_SECONDS):
+        length = min(CHUNK_SECONDS, duration - offset)
+        # 对输入文件定位，每次最多解码两分钟，避免长视频导致内存随时长增长。
+        pcm = subprocess.run(
+            ["ffmpeg", "-v", "error", "-ss", str(offset), "-i", str(audio), "-t", str(length), "-vn",
+             "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
+            check=True, capture_output=True, timeout=90,
+        ).stdout
+        if len(pcm) / 64000 < length - 2 or not pcm:
+            raise SourceError("video_audio_incomplete")
+        segments, _ = model.transcribe(np.frombuffer(pcm, dtype="<f4"), vad_filter=True)
+        checkpoint["segments"].extend(
+            {"second": offset + int(item.start), "text": " ".join(item.text.split())}
+            for item in segments if item.text.strip() and 0 <= item.start < length
+        )
+        checkpoint["completed"] = min(offset + CHUNK_SECONDS, total)
+        publish_checkpoint(folder, checkpoint)
+    return checkpoint["segments"]
+
+
+def resume_audio(cache, request_url, folder, model_name):
+    """同一资料的本机临时缓存可直接继续，平台短暂不可用时也不必再下载。"""
+    if cache is None or not cache.is_file() or cache.stat().st_mtime < time.time() - 86400:
+        return None
+    try:
+        saved = json.loads((folder / "resume.json").read_text(encoding="utf-8"))
+        media = saved["media"]
+        fingerprint = saved["fingerprint"]
+        if media["requestUrl"] != request_url or not 0 < media["duration"] <= MAX_SECONDS:
+            return None
+        digest = media_digest(cache)
+        if not fingerprint.startswith(digest + ":"):
+            return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    phase(folder, "video_transcribing")
+    rows = transcribe_audio(cache, folder, model_name, media["duration"], media, digest)
+    return video_result(media, rows, "video_asr")
+
+
+def video_result(media, rows, source):
+    if not rows:
+        raise SourceError("video_no_speech")
+    return {key: media[key] for key in ("title", "author", "description", "sourceUrl")} | {
+        "source": source, "segments": rows,
+    }
+
+
+def transcribe(url, folder, model_name, cache=None):
+    import yt_dlp
+
+    if reused := resume_audio(cache, url, folder, model_name):
+        return reused
+    request_url = url
     url, part = normalize_video(url)
     options = {
         "noplaylist": True, "quiet": True, "no_warnings": True, "noprogress": True, "cachedir": False,
         "socket_timeout": 12, "retries": 0, "extractor_retries": 0, "allowed_extractors": ["BiliBili"],
         "format": "bestaudio[protocol=https]",
-        "outtmpl": str(folder / "audio.%(ext)s"), "max_filesize": 80 * 1024 * 1024,
+        "outtmpl": str(folder / "audio.%(ext)s"), "max_filesize": 100 * 1024 * 1024,
     }
     with yt_dlp.YoutubeDL(options) as client:
         try:
@@ -141,11 +243,15 @@ def transcribe(url, folder, model_name):
         if re.fullmatch(r"BV[A-Za-z0-9]{10}", source_id) is None:
             raise SourceError("video_source_invalid")
         original = f"https://www.bilibili.com/video/{source_id}/?p={part}"
+        if info["duration"] > MAX_SECONDS:
+            raise SourceError("video_duration_limit")
+        media = {"title": (info.get("title") or "")[:300], "author": (info.get("uploader") or "")[:300],
+                 "description": (info.get("description") or "")[:600], "sourceUrl": original,
+                 "duration": info["duration"], "requestUrl": request_url}
         spans = caption_segments(info)
         source = "video_subtitle"
+        rows = [{"second": int(start), "text": " ".join(text.split())} for start, _, text in spans if text.strip()]
         if not spans:
-            if info["duration"] > MAX_SECONDS:
-                raise SourceError("video_duration_limit")
             if info.get("availability") in ("premium_only", "subscriber_only", "needs_auth", "private"):
                 raise SourceError("video_audio_unavailable")
             audio_url = urlsplit(info.get("url") or "")
@@ -162,34 +268,20 @@ def transcribe(url, folder, model_name):
             audio = Path(client.prepare_filename(info))
             if not audio.is_file():
                 raise SourceError("video_audio_unavailable")
+            if cache is not None:
+                pending = cache.with_suffix(f".audio.{folder.name}.part")
+                shutil.copyfile(audio, pending)
+                pending.replace(cache)
             phase(folder, "video_transcribing")
-            # 用 FFmpeg 解码 PCM，避免 Windows 本地 PyAV 版本差异影响同一套转写。
-            pcm = subprocess.run(
-                ["ffmpeg", "-v", "error", "-i", str(audio), "-t", str(MAX_SECONDS), "-vn",
-                 "-ac", "1", "-ar", "16000", "-f", "f32le", "pipe:1"],
-                check=True, capture_output=True, timeout=90,
-            ).stdout
-            if len(pcm) / 64000 < info["duration"] - 3:
-                raise SourceError("video_audio_incomplete")
-            try:
-                model = WhisperModel(model_name, device="cpu", compute_type="int8", local_files_only=True)
-            except (OSError, ValueError, RuntimeError) as error:
-                raise SourceError("video_model_unavailable") from error
-            segments, _ = model.transcribe(np.frombuffer(pcm, dtype="<f4"), vad_filter=True)
-            spans = [(item.start, item.end, item.text) for item in segments]
+            rows = transcribe_audio(audio, folder, model_name, info["duration"], media)
             source = "video_asr"
-    rows = [{"second": int(start), "text": " ".join(text.split())} for start, _, text in spans if text.strip()]
-    if not rows:
-        raise SourceError("video_no_speech")
-    return {"title": (info.get("title") or "")[:300], "author": (info.get("uploader") or "")[:300],
-            "description": (info.get("description") or "")[:600],
-            "sourceUrl": original, "source": source, "segments": rows}
+    return video_result(media, rows, source)
 
 
 if __name__ == "__main__":
     output = Path(sys.argv[2])
     try:
-        result = transcribe(sys.argv[1], output, sys.argv[3])
+        result = transcribe(sys.argv[1], output, sys.argv[3], Path(sys.argv[4]) if len(sys.argv) > 4 else None)
     except SourceError as failure:
         result = {"error": str(failure)}
     except (ImportError, FileNotFoundError):

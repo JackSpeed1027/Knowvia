@@ -90,7 +90,11 @@ class PostgresStartupIT {
         var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version is not null and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(18);
+        assertThat(migrations).isEqualTo(19);
+        assertThat(jdbc.sql("""
+                SELECT col_description('web_content'::regclass, attnum)
+                FROM pg_attribute WHERE attrelid='web_content'::regclass AND attname='video_checkpoint'
+                """).query(String.class).single()).contains("检查点");
         assertThat(jdbc.sql("""
                 SELECT col_description('web_content'::regclass, attnum)
                 FROM pg_attribute WHERE attrelid='web_content'::regclass AND attname='video_phase'

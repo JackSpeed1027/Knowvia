@@ -12,6 +12,15 @@ class ReadingPromptTest {
     private final ReadingPrompt prompt = new ReadingPrompt(json);
 
     @Test
+    void includesBeginningMiddleAndEndKeepingOriginalVideoParagraphIds() throws Exception {
+        var video = prompt.prepareVideo("[t=0] 前段\n\n[t=940] 中段\n\n[t=2210] 尾段");
+        assertThat(video).extracting(ReadingPrompt.VideoInput::startSecond).containsExactly(0, 900, 1800);
+        var tail = json.readTree(video.getLast().input().jsonContent()).path("paragraphs").path(0);
+        assertThat(tail.path("id").asInt()).isEqualTo(3);
+        assertThat(tail.path("text").asString()).contains("尾段");
+    }
+
+    @Test
     void preservesParagraphNumbersAndRejectsLinksOutsideModelInput() throws Exception {
         // 空段仍占用阅读视图中的位置，定位应跳到真正的第三段。
         var input = prompt.prepare("开头\n\n\n\n可回到正文核对的句子。", true);

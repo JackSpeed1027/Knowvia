@@ -53,7 +53,38 @@ class ReadingPrompt {
             paragraphs.add(new Paragraph(index + 1, text));
             remaining -= length;
         }
-        String instructions = INSTRUCTIONS + (needsNavigation
+        return input(paragraphs, needsNavigation, partial, false);
+    }
+
+    /** 分时段且限制模型输入长度，转录段号仍是完整视频的原始编号。 */
+    List<VideoInput> prepareVideo(String body) {
+        var input = new ArrayList<VideoInput>();
+        var current = new ArrayList<Paragraph>();
+        int section = -1;
+        int length = 0;
+        var times = java.util.regex.Pattern.compile("^\\[t=(\\d{1,5})] ");
+        var parts = body.split("\n\n", -1);
+        for (int index = 0; index < parts.length; index++) {
+            String text = parts[index];
+            if (text.isBlank()) continue;
+            var time = times.matcher(text);
+            int window = time.find() ? Integer.parseInt(time.group(1)) / 900 : Math.max(0, section);
+            if (!current.isEmpty() && (window != section || length + text.length() > MAX_SOURCE_CHARS)) {
+                input.add(new VideoInput(section * 900, input(current, true, false, true)));
+                current = new ArrayList<>();
+                length = 0;
+            }
+            current.add(new Paragraph(index + 1, text));
+            length += text.length();
+            section = window;
+        }
+        if (!current.isEmpty()) input.add(new VideoInput(section * 900, input(current, true, false, true)));
+        return input;
+    }
+
+    private Input input(List<Paragraph> paragraphs, boolean needsNavigation, boolean partial, boolean video) {
+        String instructions = INSTRUCTIONS + (video ? "输入是完整视频中的一个时段，梗概和重点仅描述这个时段。" : "")
+                + (needsNavigation
                 ? "navigation 可包含 0–8 项按原文顺序排列的主题入口，每项使用同样的 text 和 paragraph 字段。"
                 : "原文已有目录，navigation 固定为空数组。");
         return new Input(instructions, json.writeValueAsString(Map.of("paragraphs", paragraphs)),
@@ -116,4 +147,5 @@ class ReadingPrompt {
 
     private record Paragraph(int id, String text) {}
     record Input(String instructions, String jsonContent, List<Paragraph> paragraphs, boolean needsNavigation, boolean partial) {}
+    record VideoInput(int startSecond, Input input) {}
 }

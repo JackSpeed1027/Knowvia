@@ -50,6 +50,8 @@ export type WebContent = {
   retryAt: string | null;
   kind: "article" | "product" | "web" | "video" | null;
   videoPhase?: "video_source" | "video_audio" | "video_transcribing" | "video_subtitle" | "video_asr" | null;
+  videoCompletedSeconds?: number | null;
+  videoTotalSeconds?: number | null;
   updatedAt?: string | null;
   author: string | null;
   publishedOn: string | null;

@@ -39,7 +39,9 @@ class WebContentRepository {
                             ELSE status END AS status,
                     title, CASE WHEN status='ready' AND content_kind IN ('article', 'video') THEN body END AS body,
                     source_url, error_code, (status='failed' OR (status='ready' AND error_code IS NOT NULL AND body IS NULL)) AS retryable,
-                    updated_at, content_kind, author, published_on, headings, source_description, retry_at, video_phase
+                    updated_at, content_kind, author, published_on, headings, source_description, retry_at, video_phase,
+                    (video_checkpoint->>'completed')::integer AS completed_seconds,
+                    (video_checkpoint->>'total')::integer AS total_seconds
                 FROM web_content WHERE workspace_id = :space AND resource_id = :id
                 """).param("space", workspace).param("id", resource)
                 .query((row, i) -> new WebContentService.Content(row.getString("status"), row.getString("title"),
@@ -48,7 +50,8 @@ class WebContentRepository {
                         row.getString("content_kind"), row.getString("author"), row.getObject("published_on", LocalDate.class),
                         json.readValue(row.getString("headings"), new TypeReference<List<WebContentService.Heading>>() {}),
                         row.getString("source_description"), row.getObject("retry_at", OffsetDateTime.class),
-                        row.getString("video_phase"))).optional();
+                        row.getString("video_phase"),
+                        row.getObject("completed_seconds", Integer.class), row.getObject("total_seconds", Integer.class))).optional();
     }
 
     Map<UUID,String> statuses(UUID workspace, List<UUID> ids) {
@@ -112,14 +115,14 @@ class WebContentRepository {
                     ORDER BY w.updated_at, w.resource_id LIMIT 1 FOR UPDATE OF w SKIP LOCKED
                 )
                 UPDATE web_content w SET status='fetching', attempts=attempts+1, claim_id=:claim,
-                    lease_until=now()+CASE WHEN :video THEN interval '15 minutes' ELSE interval '2 minutes' END,
+                    lease_until=now()+interval '2 minutes',
                     video_phase=CASE WHEN :video THEN 'video_source' END, updated_at=now()
                 FROM candidate c, resource r
                 WHERE w.resource_id=c.resource_id AND r.id=w.resource_id AND r.workspace_id=w.workspace_id
-                RETURNING w.workspace_id,w.resource_id,w.claim_id,r.normalized_url
+                RETURNING w.workspace_id,w.resource_id,w.claim_id,r.normalized_url,w.video_checkpoint::text AS checkpoint
                 """).param("claim", UUID.randomUUID()).param("video", video)
                 .query((row, i) -> new Job(row.getObject("workspace_id", UUID.class), row.getObject("resource_id", UUID.class),
-                        row.getObject("claim_id", UUID.class), row.getString("normalized_url"))).optional();
+                        row.getObject("claim_id", UUID.class), row.getString("normalized_url"), row.getString("checkpoint"))).optional();
     }
 
     void ready(Job job, HtmlArticleParser.Article article, String source) {
@@ -134,7 +137,7 @@ class WebContentRepository {
                     source_description=COALESCE(:description,source_description),
                     retry_at=CASE WHEN CAST(:issue AS text) IS NOT NULL THEN now()+:cooldown*interval '1 second' END,
                     content_kind=:kind, author=:author, published_on=:published, headings=CAST(:headings AS jsonb),
-                    video_phase=:videoPhase
+                    video_phase=:videoPhase, video_checkpoint=NULL
                 """).param("title", article.title(), java.sql.Types.VARCHAR).param("body", article.body(), java.sql.Types.VARCHAR)
                 .param("source", source).param("kind", article.kind())
                 .param("description", article.description(), java.sql.Types.VARCHAR)
@@ -145,8 +148,15 @@ class WebContentRepository {
                 .param("videoPhase", videoPhase, java.sql.Types.VARCHAR).update() == 1;
     }
 
-    void videoPhase(Job job, String phase) {
-        write(job, "UPDATE web_content SET video_phase=:phase, updated_at=now()").param("phase", phase).update();
+    boolean videoProgress(Job job, VideoTranscriptExtractor.Progress progress) {
+        // 续租和保存检查点共用领取标识；心跳不改变阶段更新时间或覆盖既有转录片段。
+        return write(job, """
+                UPDATE web_content SET lease_until=now()+interval '2 minutes',
+                    updated_at=CASE WHEN COALESCE(:phase,video_phase) IS DISTINCT FROM video_phase THEN now() ELSE updated_at END,
+                    video_phase=COALESCE(:phase,video_phase),
+                    video_checkpoint=COALESCE(CAST(:checkpoint AS jsonb),video_checkpoint)
+                """).param("phase", progress.phase(), java.sql.Types.VARCHAR)
+                .param("checkpoint", progress.checkpoint(), java.sql.Types.VARCHAR).update() == 1;
     }
 
     void fail(Job job, String error) {
@@ -163,5 +173,5 @@ class WebContentRepository {
                 """).param("space", job.workspaceId()).param("id", job.resourceId()).param("claim", job.claimId());
     }
 
-    record Job(UUID workspaceId, UUID resourceId, UUID claimId, String url) {}
+    record Job(UUID workspaceId, UUID resourceId, UUID claimId, String url, String checkpoint) {}
 }

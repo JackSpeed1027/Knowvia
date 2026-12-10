@@ -28,7 +28,8 @@ public class WebContentService {
 
     public Content read(UUID workspaceId, UUID resourceId) {
         return repository.read(workspaceId, resourceId)
-                .orElseGet(() -> new Content("not_started", null, null, null, null, false, null, null, null, null, List.of(), null, null, null));
+                .orElseGet(() -> new Content("not_started", null, null, null, null, false, null, null, null, null,
+                        List.of(), null, null, null, null, null));
     }
 
     public Content requestExtraction(UUID workspaceId, UUID resourceId) {
@@ -50,7 +51,8 @@ public class WebContentService {
 
     public record Content(String status, String title, String body, String sourceUrl, String errorCode,
                           boolean retryable, OffsetDateTime updatedAt, String kind, String author, LocalDate publishedOn,
-                          List<Heading> headings, String sourceDescription, OffsetDateTime retryAt, String videoPhase) {
+                          List<Heading> headings, String sourceDescription, OffsetDateTime retryAt, String videoPhase,
+                          Integer videoCompletedSeconds, Integer videoTotalSeconds) {
         /** 只对可读正文生成指纹。相同正文重提取后，原有段落编号仍可复用。 */
         @JsonProperty
         public String bodyVersion() {

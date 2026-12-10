@@ -168,7 +168,8 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
               </div>}
               {turn.answer && <>
                 <p className="question-answer">{turn.answer.text}</p>
-                {turn.answer.partial && <small className="resource-meta">本次回答依据提供给模型的部分正文。</small>}
+                {turn.answer.partial && <small className="resource-meta">{onSaveVideoAnswer
+                  ? "已在整条转录中查找，本次回答依据选出的相关片段。" : "本次回答依据提供给模型的部分正文。"}</small>}
                 {!current && <p className="resource-meta">回答基于旧版正文，保留引文供核对。</p>}
                 {onSaveVideoAnswer && turn.status === "ready" && turn.answer.citations.length > 0 &&
                   <button type="button" onClick={() => onSaveVideoAnswer(turn.id)}>将回答整理为笔记</button>}

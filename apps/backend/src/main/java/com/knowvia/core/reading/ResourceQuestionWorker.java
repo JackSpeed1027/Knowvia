@@ -40,7 +40,7 @@ class ResourceQuestionWorker {
             return;
         }
         try {
-            var input = prompt.prepare(source.body(), turn);
+            var input = prompt.prepare(source.body(), turn, "video".equals(source.kind()));
             var choice = new WorkspaceModels.Choice(turn.provider(), turn.model());
             var reply = models.generate(job.workspace(), choice, ResourceQuestionPrompt.INSTRUCTIONS, input.json());
             var answer = prompt.validate(reply.text(), input);

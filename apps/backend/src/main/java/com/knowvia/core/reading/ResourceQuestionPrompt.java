@@ -5,6 +5,8 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.Locale;
 
 import com.knowvia.core.model.ChatModel;
 import org.springframework.stereotype.Component;
@@ -38,6 +40,10 @@ class ResourceQuestionPrompt {
     }
 
     Input prepare(String body, Turn turn) {
+        return prepare(body, turn, false);
+    }
+
+    Input prepare(String body, Turn turn, boolean video) {
         String[] paragraphs = body.split("\n\n", -1);
         var ordered = new LinkedHashSet<Integer>();
         if (turn.selection() != null) {
@@ -49,7 +55,12 @@ class ResourceQuestionPrompt {
                 if (center + distance < paragraphs.length) ordered.add(center + distance);
             }
         }
-        for (int index = 0; index < paragraphs.length; index++) ordered.add(index);
+        if (video && turn.selection() == null && body.length() > CONTEXT_LIMIT) {
+            // 在整条转录里找问题相关片段，引用顺序和段号仍对应原视频。
+            ordered.addAll(videoOrder(paragraphs, turn.question()));
+        } else {
+            for (int index = 0; index < paragraphs.length; index++) ordered.add(index);
+        }
         var references = new LinkedHashMap<Integer, String>();
         int remaining = CONTEXT_LIMIT;
         int supplied = 0;
@@ -77,6 +88,42 @@ class ResourceQuestionPrompt {
         boolean partial = supplied < java.util.Arrays.stream(paragraphs).filter(part -> !part.isBlank()).mapToInt(String::length).sum();
         return new Input(json.writeValueAsString(payload), references, partial);
     }
+
+    private static List<Integer> videoOrder(String[] paragraphs, String question) {
+        Set<String> terms = new LinkedHashSet<>();
+        var tokens = java.util.regex.Pattern.compile("[a-z0-9_][a-z0-9_.-]{1,31}|[\\p{IsHan}]{2,}")
+                .matcher(question.toLowerCase(Locale.ROOT));
+        while (tokens.find()) {
+            String term = tokens.group();
+            if (term.codePointAt(0) < 128) terms.add(term);
+            else {
+                int[] chars = term.codePoints().toArray();
+                for (int offset = 0; offset < chars.length - 1; offset++) terms.add(new String(chars, offset, 2));
+            }
+        }
+        boolean later = question.contains("后半段") || question.contains("后半部分") || question.contains("结尾");
+        var ranked = new ArrayList<Rank>();
+        for (int index = 0; index < paragraphs.length; index++) {
+            String text = paragraphs[index].toLowerCase(Locale.ROOT);
+            int hits = (int) terms.stream().filter(text::contains).count();
+            ranked.add(new Rank(index, hits * 4 + (later && index >= paragraphs.length / 2 ? 2 : 0)));
+        }
+        ranked.sort(java.util.Comparator.comparingInt(Rank::score).reversed());
+        // 先加入有命中的段落及其邻段，再跨全片均匀补充背景，避免无匹配时只读开头。
+        var order = new LinkedHashSet<Integer>();
+        for (var item : ranked) {
+            if (item.score() < 4 || order.size() >= 100) break;
+            order.add(item.index());
+            if (item.index() > 0) order.add(item.index() - 1);
+            if (item.index() + 1 < paragraphs.length) order.add(item.index() + 1);
+        }
+        for (int step = Math.max(1, paragraphs.length / 120); step > 0; step /= 2) {
+            for (int index = paragraphs.length - 1; index >= 0; index -= step) order.add(index);
+        }
+        return List.copyOf(order);
+    }
+
+    private record Rank(int index, int score) {}
 
     Answer validate(String text, Input input) throws ChatModel.Failure {
         try {

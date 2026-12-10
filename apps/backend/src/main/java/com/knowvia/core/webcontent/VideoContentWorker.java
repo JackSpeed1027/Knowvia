@@ -27,21 +27,23 @@ class VideoContentWorker {
 
     @Scheduled(fixedDelayString = "${knowvia.video.poll-delay-ms:2500}")
     void runOnce() {
+        extractor.pruneAudio();
         jobs.claim(true).ifPresent(this::process);
     }
 
     private void process(WebContentRepository.Job job) {
-        var result = extractor.extract(job.url(), phase -> jobs.videoPhase(job, phase));
+        var result = extractor.extract(job, progress -> jobs.videoProgress(job, progress));
         if (result.error() != null) {
             jobs.fail(job, result.error());
             return;
         }
         // 取源及转写均在事务外。有效领取者同时发布转录与摘要任务，避免进程中断留下半完成记录。
-        transactions.executeWithoutResult(status -> {
-            if (jobs.ready(job, result.article(), result.sourceUrl(), result.source())) {
-                String version = content.read(job.workspaceId(), job.resourceId()).bodyVersion();
-                reading.requestForVideo(job.workspaceId(), job.resourceId(), version);
-            }
+        Boolean published = transactions.execute(status -> {
+            if (!jobs.ready(job, result.article(), result.sourceUrl(), result.source())) return false;
+            String version = content.read(job.workspaceId(), job.resourceId()).bodyVersion();
+            reading.requestForVideo(job.workspaceId(), job.resourceId(), version);
+            return true;
         });
+        if (Boolean.TRUE.equals(published)) extractor.clearAudio(job);
     }
 }

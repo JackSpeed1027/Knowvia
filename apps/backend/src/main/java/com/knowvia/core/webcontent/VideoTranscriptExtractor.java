@@ -4,11 +4,12 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -21,7 +22,11 @@ class VideoTranscriptExtractor {
     private static final Set<String> PHASES = Set.of("video_audio", "video_transcribing");
     private static final Pattern SAFE_SOURCE = Pattern.compile("https://www\\.bilibili\\.com/video/BV[A-Za-z0-9]{10}/\\?p=[1-9][0-9]{0,3}");
     private static final int MAX_RESULT_BYTES = 1_048_576;
-    private static final Duration TIMEOUT = Duration.ofMinutes(12);
+    private static final Duration TIMEOUT = Duration.ofMinutes(45);
+    private static final long HEARTBEAT = Duration.ofSeconds(20).toNanos();
+    private static final Pattern AUDIO_CACHE_FILE = Pattern.compile("[0-9a-f-]{36}_[0-9a-f-]{36}\\.audio(?:\\.knowvia-video-[0-9]+\\.part)?");
+    private final Path cacheRoot = Path.of(System.getProperty("java.io.tmpdir"), "knowvia-video-resume");
+    private Instant lastCleanup = Instant.EPOCH;
 
     private final ObjectMapper json;
     private final String python;
@@ -38,13 +43,20 @@ class VideoTranscriptExtractor {
         this.model = model;
     }
 
-    Result extract(String url, Consumer<String> progress) {
+    Result extract(WebContentRepository.Job job, Predicate<Progress> progress) {
         if (!Files.isRegularFile(script)) return Result.failure("video_tools_unavailable");
         Path directory = null;
         Process process = null;
         try {
             directory = Files.createTempDirectory("knowvia-video-");
-            var builder = new ProcessBuilder(python, script.toString(), url, directory.toString(), model);
+            if (job.checkpoint() != null) Files.writeString(directory.resolve("resume.json"), job.checkpoint());
+            Path cache = cacheFile(job);
+            if (Files.isSymbolicLink(cacheRoot)) return Result.failure("video_tools_unavailable");
+            if (cacheRoot.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                Files.createDirectories(cacheRoot, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
+                        java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
+            } else Files.createDirectories(cacheRoot);
+            var builder = new ProcessBuilder(python, script.toString(), job.url(), directory.toString(), model, cache.toString());
             // 子进程不继承后端配置或密钥。保留系统路径、系统运行目录与本地模型缓存所需信息。
             var env = builder.environment();
             env.keySet().removeIf(key -> !Set.of("PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE",
@@ -56,18 +68,30 @@ class VideoTranscriptExtractor {
             process = builder.start();
             process.getOutputStream().close();
             long deadline = System.nanoTime() + TIMEOUT.toNanos();
-            String previous = "";
+            long heartbeatAt = System.nanoTime() + HEARTBEAT;
+            String phase = null;
+            Progress previous = new Progress(null, null);
             while (!process.waitFor(1, TimeUnit.SECONDS)) {
                 if (System.nanoTime() >= deadline) return Result.failure("video_source_timeout");
                 Path phaseFile = directory.resolve("phase");
                 if (Files.exists(phaseFile)) {
-                    String phase = Files.readString(phaseFile);
-                    if (PHASES.contains(phase) && !phase.equals(previous)) {
-                        progress.accept(phase);
-                        previous = phase;
+                    String value = Files.readString(phaseFile);
+                    if (PHASES.contains(value)) phase = value;
+                }
+                var checkpoint = checkpoint(directory, previous.checkpoint());
+                var current = new Progress(phase, checkpoint);
+                if (!current.equals(previous) || System.nanoTime() >= heartbeatAt) {
+                    // 只有当前持有租约的后台进程可以推进。被其他进程接管时立即退出。
+                    if (!progress.test(new Progress(phase, java.util.Objects.equals(checkpoint, previous.checkpoint()) ? null : checkpoint))) {
+                        return Result.failure("worker_interrupted");
                     }
+                    previous = current;
+                    heartbeatAt = System.nanoTime() + HEARTBEAT;
                 }
             }
+            String finalCheckpoint = checkpoint(directory, previous.checkpoint());
+            if (!java.util.Objects.equals(finalCheckpoint, previous.checkpoint())
+                    && !progress.test(new Progress(phase, finalCheckpoint))) return Result.failure("worker_interrupted");
             Path resultFile = directory.resolve("result.json");
             if (process.exitValue() != 0 || !Files.isRegularFile(resultFile) || Files.size(resultFile) > MAX_RESULT_BYTES) {
                 return Result.failure("video_processing_failed");
@@ -88,6 +112,57 @@ class VideoTranscriptExtractor {
         }
     }
 
+    private Path cacheFile(WebContentRepository.Job job) {
+        // 路径仅由服务端工作空间与资料 UUID 生成，浏览器不能指定其他文件。
+        return cacheRoot.resolve(job.workspaceId() + "_" + job.resourceId() + ".audio");
+    }
+
+    void clearAudio(WebContentRepository.Job job) {
+        try {
+            Files.deleteIfExists(cacheFile(job));
+        } catch (IOException ignored) {
+            // 已完成的转录不依赖音轨，过期缓存仍可由周期清理回收。
+        }
+    }
+
+    void pruneAudio() {
+        Instant now = Instant.now();
+        if (lastCleanup.plus(Duration.ofHours(1)).isAfter(now)) return;
+        lastCleanup = now;
+        if (!Files.isDirectory(cacheRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return;
+        try (var paths = Files.list(cacheRoot)) {
+            for (Path path : paths.filter(file -> AUDIO_CACHE_FILE.matcher(file.getFileName().toString()).matches()).toList()) {
+                try {
+                    if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                            && Files.getLastModifiedTime(path).toInstant().plus(Duration.ofDays(1)).isBefore(now)) {
+                        Files.deleteIfExists(path);
+                    }
+                } catch (IOException ignored) {
+                    // 仅清理由本机视频适配器生成的过期音轨，单个文件被占用不阻塞任务。
+                }
+            }
+        } catch (IOException ignored) {
+            // 暂时无法检查缓存不会影响视频任务。
+        }
+    }
+
+    private String checkpoint(Path directory, String previous) {
+        Path file = directory.resolve("checkpoint.json");
+        try {
+            if (!Files.isRegularFile(file) || Files.size(file) > MAX_RESULT_BYTES) return previous;
+            String data = Files.readString(file);
+            if (data.equals(previous)) return previous;
+            var value = json.readTree(data);
+            int total = value.path("total").asInt(-1);
+            int completed = value.path("completed").asInt(-1);
+            return total > 0 && total <= 3600 && completed >= 0 && completed <= total
+                    && value.path("segments").isArray() && value.path("fingerprint").isString() ? data : previous;
+        } catch (IOException | tools.jackson.core.JacksonException ignored) {
+            // Windows 上读文件与原子替换相撞时沿用最近已读取的检查点。
+            return previous;
+        }
+    }
+
     private static void removeTemporaryFiles(Path directory) {
         // 仅删除本次创建的唯一临时目录，默认不跟随符号链接。
         try (var paths = Files.walk(directory)) {
@@ -98,6 +173,7 @@ class VideoTranscriptExtractor {
     }
 
     record Segment(int second, String text) {}
+    record Progress(String phase, String checkpoint) {}
 
     record Result(String title, String author, String description, String sourceUrl, String source,
                   List<Segment> segments, String error) {

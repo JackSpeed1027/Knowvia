@@ -11,6 +11,17 @@ class ResourceQuestionPromptTest {
     private final ResourceQuestionPrompt prompt = new ResourceQuestionPrompt(new ObjectMapper());
 
     @Test
+    void matchesKeywordsNearTheEndOfAFullVideoTranscript() throws Exception {
+        // 大量开头填满以前的窗口。唯一证据在末段且必须保留原编号。
+        String body = "[t=0] 介绍。\n\n".repeat(3000) + "[t=2350] docker-compose 启动服务。";
+        var turn = new Turn(UUID.randomUUID(), "v1", "后半段怎么用 docker-compose？", null,
+                "deepseek", "test", "queued", null, null, null, null, null, true);
+        var input = prompt.prepare(body, turn, true);
+        assertThat(input.partial()).isTrue();
+        assertThat(input.references().get(3001)).contains("docker-compose");
+    }
+
+    @Test
     void prioritizesSelectedParagraphAndRejectsUnsupportedQuotes() throws Exception {
         // 选段在默认检测范围之后，仍要发送实际这段并保留原始编号。
         String article = "甲".repeat(30_000) + "\n\n真正的依据在第二段。";

@@ -97,7 +97,8 @@ class ReadingAssistanceRepository {
     boolean phase(Job job, Choice choice, String phase) {
         // 丢失租约后不得再启动网络调用，也不得覆盖新领取者的进度。
         return jobSql(job, """
-                UPDATE reading_assistance SET phase=:phase, provider=:provider, requested_model=:requested, updated_at=now()
+                UPDATE reading_assistance SET phase=:phase, provider=:provider, requested_model=:requested, updated_at=now(),
+                    lease_until=now()+interval '2 minutes'
                 """).param("phase", phase).param("provider", choice.provider()).param("requested", choice.model()).update() == 1;
     }
 
