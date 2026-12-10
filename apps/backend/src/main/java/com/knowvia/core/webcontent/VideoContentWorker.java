@@ -37,9 +37,13 @@ class VideoContentWorker {
             jobs.fail(job, result.error());
             return;
         }
+        if ("video_choice".equals(result.source())) {
+            jobs.awaitTranscription(job, result);
+            return;
+        }
         // 取源及转写均在事务外。有效领取者同时发布转录与摘要任务，避免进程中断留下半完成记录。
         Boolean published = transactions.execute(status -> {
-            if (!jobs.ready(job, result.article(), result.sourceUrl(), result.source())) return false;
+            if (!jobs.ready(job, result.article(), result.sourceUrl(), result.source(), result.usageMs())) return false;
             String version = content.read(job.workspaceId(), job.resourceId()).bodyVersion();
             reading.requestForVideo(job.workspaceId(), job.resourceId(), version);
             return true;

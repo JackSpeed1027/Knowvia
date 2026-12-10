@@ -11,15 +11,20 @@ import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 import com.fasterxml.jackson.annotation.JsonProperty;
 
 /** 正文和整理各自持久化。空间授权由调用方资料库服务完成。 */
 @Service
 public class WebContentService {
     private final WebContentRepository repository;
+    private final CloudVideoSettings cloud;
 
-    WebContentService(WebContentRepository repository) {
+    WebContentService(WebContentRepository repository, CloudVideoSettings cloud) {
         this.repository = repository;
+        this.cloud = cloud;
     }
 
     public void enqueue(UUID workspaceId, UUID resourceId) {
@@ -27,15 +32,33 @@ public class WebContentService {
     }
 
     public Content read(UUID workspaceId, UUID resourceId) {
-        return repository.read(workspaceId, resourceId)
+        return repository.read(workspaceId, resourceId, cloud.enabled())
                 .orElseGet(() -> new Content("not_started", null, null, null, null, false, null, null, null, null,
-                        List.of(), null, null, null, null, null));
+                        List.of(), null, null, null, null, null, null, false, null, null));
     }
 
     public Content requestExtraction(UUID workspaceId, UUID resourceId) {
         repository.enqueue(workspaceId, resourceId);
         repository.retry(workspaceId, resourceId);
         return read(workspaceId, resourceId);
+    }
+
+    /** 先预留额度再排队，防止同一资料重复点击或多个用户同时提交时超额。 */
+    @Transactional
+    public Content requestVideoTranscription(UUID workspaceId, UUID resourceId, String mode) {
+        if (!"local".equals(mode) && !"cloud".equals(mode)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
+        if ("cloud".equals(mode)) {
+            if (!cloud.enabled()) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE);
+            repository.lockCloudAllowance();
+        }
+        boolean queued = repository.chooseTranscription(workspaceId, resourceId, mode, cloud.allowanceSeconds());
+        Content current = read(workspaceId, resourceId);
+        if (!queued && "cloud".equals(mode) && current.videoDurationSeconds() != null
+                && ("awaiting_transcription".equals(current.status()) || ("failed".equals(current.status())
+                    && (current.retryAt() == null || !current.retryAt().isAfter(OffsetDateTime.now()))))) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS);
+        }
+        return current;
     }
 
     public Map<UUID,String> statuses(UUID workspaceId, List<UUID> ids) {
@@ -52,7 +75,8 @@ public class WebContentService {
     public record Content(String status, String title, String body, String sourceUrl, String errorCode,
                           boolean retryable, OffsetDateTime updatedAt, String kind, String author, LocalDate publishedOn,
                           List<Heading> headings, String sourceDescription, OffsetDateTime retryAt, String videoPhase,
-                          Integer videoCompletedSeconds, Integer videoTotalSeconds) {
+                          Integer videoCompletedSeconds, Integer videoTotalSeconds, Integer videoDurationSeconds,
+                          boolean videoCloudEnabled, String videoMode, Integer videoCloudUsageMs) {
         /** 只对可读正文生成指纹。相同正文重提取后，原有段落编号仍可复用。 */
         @JsonProperty
         public String bodyVersion() {

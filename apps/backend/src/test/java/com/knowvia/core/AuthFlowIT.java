@@ -136,6 +136,9 @@ class AuthFlowIT {
                 .profiles("local")
                 .run("--server.port=0", "--spring.flyway.schemas=" + schema,
                         "--spring.datasource.hikari.schema=" + schema, "--knowvia.web-content.poll-delay-ms=80",
+                        // 视频供应商调用使用离线单测；本处只测授权、排队和真实 SQL 预留规则。
+                        "--knowvia.video.poll-delay-ms=3600000", "--knowvia.video.cloud.workspace=fixture",
+                        "--knowvia.video.cloud.key=fixture-key", "--knowvia.video.cloud.allowance-seconds=100",
                         "--knowvia.reading-assistance.poll-delay-ms=80", "--knowvia.model.deepseek-base-url=" + provider.base(),
                         "--knowvia.resource-questions.poll-delay-ms=80", "--knowvia.topic-questions.poll-delay-ms=80",
                         "--knowvia.model.openai-base-url=" + provider.base() + "openai/",
@@ -366,6 +369,7 @@ class AuthFlowIT {
         assertThat(updated.get("tagIds").size()).isZero();
         verifyOrganization(alice, own, resourceId, folder, otherFolder, bobResourceId);
         verifyWebContent(alice, own, resourceId, bobResourceId, jdbc);
+        verifyCloudTranscription(alice, own, bobResourceId, jdbc);
         verifyReadingAssistance(alice, bob, own, resourceId, jdbc);
         String questionNote = verifyResourceQuestion(alice, bob, own, resourceId);
         verifyWorkspaceNotes(alice, bob, own, resourceId, jdbc);
@@ -751,6 +755,40 @@ class AuthFlowIT {
             Thread.sleep(100);
         }
         throw new AssertionError("未观察到正文状态：" + status);
+    }
+
+    /** 模拟已确认无字幕的元信息，验证两条资料争用测试额度时只预留一次。 */
+    private void verifyCloudTranscription(Client alice, String own, String foreignId, JdbcClient jdbc) throws Exception {
+        var paths = new java.util.ArrayList<String>();
+        for (String bv : List.of("BV1QUCCBDEAC", "BV1THKyzBER6")) {
+            var saved = alice.post(own + "/resources", "{\"url\":\"https://www.bilibili.com/video/" + bv + "/\"}", true);
+            assertThat(saved.statusCode()).isEqualTo(201);
+            String id = json.readTree(saved.body()).path("resource").path("id").asString();
+            jdbc.sql("""
+                    UPDATE web_content SET status='awaiting_transcription', content_kind='video', video_duration_seconds=75
+                    WHERE resource_id=:id
+                    """).param("id", UUID.fromString(id)).update();
+            paths.add(own + "/resources/" + id);
+        }
+        var quote = awaitContent(alice, paths.getFirst(), "awaiting_transcription");
+        assertThat(quote.path("videoDurationSeconds").asInt()).isEqualTo(75);
+        assertThat(quote.path("videoCloudEnabled").asBoolean()).isTrue();
+        String operation = "/content/video-transcription";
+        String cloud = "{\"mode\":\"cloud\"}";
+        assertThat(alice.post(own + "/resources/" + foreignId + operation, cloud, true).statusCode()).isEqualTo(404);
+        assertThat(alice.post(paths.getFirst() + operation, cloud, false).statusCode()).isEqualTo(403);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var response = alice.post(paths.getFirst() + operation, cloud, true);
+            assertThat(response.statusCode()).isEqualTo(200);
+            assertThat(json.readTree(response.body()).path("videoMode").asString()).isEqualTo("cloud");
+            assertThat(response.body()).doesNotContain("fixture-key");
+        }
+        assertThat(alice.post(paths.getLast() + operation, cloud, true).statusCode()).isEqualTo(429);
+        var local = alice.post(paths.getLast() + operation, "{\"mode\":\"local\"}", true);
+        assertThat(local.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(local.body()).path("videoMode").asString()).isEqualTo("local");
+        assertThat(jdbc.sql("SELECT sum(video_cloud_reserved_seconds) FROM web_content").query(Long.class).single())
+                .isEqualTo(75L);
     }
 
     @TestConfiguration(proxyBeanMethods = false)

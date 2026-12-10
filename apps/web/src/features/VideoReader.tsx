@@ -3,6 +3,7 @@ import { ArrowUpRight, Captions, Check, Circle, Film, LoaderCircle } from "lucid
 import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
 import { ResourceDiscussion } from "./ResourceDiscussion";
 import { ResourceQuestionPanel } from "./ResourceQuestionPanel";
+import { AuthRequestError } from "../services/authApi";
 import { workspaceError, type LibraryApi, type Resource, type WebContent } from "../services/libraryDebugApi";
 import type { QuestionSource } from "../services/noteApi";
 import { videoTimeLabel, videoTranscriptSource } from "../services/videoSource";
@@ -21,11 +22,26 @@ const failures: Record<string, string> = {
   video_tools_unavailable: "本机的视频工具尚未配置。",
   video_model_unavailable: "本地语音模型未就绪，安装模型后可重试。",
   video_no_speech: "没有识别到可读字幕或语音。",
+  video_cloud_unavailable: "云端快转暂未启用。你可以使用本机转写。",
+  video_cloud_auth: "百炼拒绝了服务凭据。请检查北京地域的工作空间、密钥和模型权限。",
+  video_cloud_balance: "百炼报告服务额度或账户余额不足。你可以检查云端账户或改用本机转写。",
+  video_cloud_limited: "百炼暂时限制了请求频率。可以稍后重试或使用本机转写。",
+  video_cloud_network: "后端连接百炼或临时存储失败。可以重试查询或改用本机转写。",
+  video_cloud_timeout: "等待百炼结果超时。重试会先查询之前已提交的任务。",
+  video_cloud_submission_unknown: "未能确认百炼是否收到请求。为避免重复提交，这条资料可改用本机转写。",
+  video_cloud_task_unavailable: "百炼报告原任务已取消或不可查询。你可以改用本机转写。",
+  video_cloud_result_invalid: "百炼返回的数据缺少可用的转写或时间戳。你可以改用本机转写。",
+  video_cloud_upload_policy: "百炼未提供私有临时上传权限。你可以改用本机转写。",
+  video_cloud_checkpoint: "云端任务状态未能保存。请稍后查询状态或使用本机转写。",
+  video_cloud_failed: "百炼未完成转写。可以重试或使用本机转写。",
 };
 const phases: Record<string, string> = {
   video_source: "正在读取视频信息和字幕",
   video_audio: "正在获取音轨",
   video_transcribing: "正在本机转写音轨",
+  video_cloud_upload: "正在上传音轨到百炼临时存储",
+  video_cloud_queued: "百炼任务已提交，正在等待处理",
+  video_cloud_running: "百炼正在转写音轨",
 };
 
 export function isBilibiliVideo(url: string) {
@@ -101,22 +117,33 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
     return () => clearInterval(timer);
   }, [retryAt, running]);
 
-  async function retry() {
+  async function retry(mode?: "local" | "cloud") {
     setBusy(true);
     setError("");
     try {
-      const { body } = await api.retryContent(resourceId);
+      const { body } = await (mode ? api.transcribeVideo(resourceId, mode) : api.retryContent(resourceId));
       setContent(body);
       refresh();
     } catch (failure) {
-      setError(workspaceError(failure));
+      if (mode && failure instanceof AuthRequestError && failure.status === 429) {
+        setError("云端快转测试额度不足。你仍可以使用本机转写。");
+      } else if (mode && failure instanceof AuthRequestError && failure.status === 503) {
+        setError(failures.video_cloud_unavailable);
+      } else {
+        setError(workspaceError(failure));
+      }
     } finally {
       setBusy(false);
     }
   }
 
-  const stage = ready ? 2 : content?.videoPhase === "video_transcribing" ? 1 : 0;
+  const cloudProgress = content?.videoPhase?.startsWith("video_cloud_");
+  const stage = ready ? 2 : cloudProgress || content?.videoPhase === "video_transcribing" ? 1 : 0;
   const canStart = Boolean(content && !ready && !running);
+  const quote = canStart ? content?.videoDurationSeconds : undefined;
+  const choose = content?.status === "awaiting_transcription" || Boolean(quote && content?.status === "failed");
+  const cloudAllowed = content?.videoCloudEnabled && content.errorCode !== "video_cloud_submission_unknown"
+    && content.errorCode !== "video_cloud_task_unavailable";
   const progressLabel = !content ? "正在读取任务状态" : content.status === "queued" ? "等待处理"
     : phases[content.videoPhase ?? ""] ?? "正在读取视频";
   const elapsed = content?.updatedAt ? Math.max(0, Math.floor((now - Date.parse(content.updatedAt)) / 1000)) : 0;
@@ -151,7 +178,9 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
       </div>
     </header>
 
-    {error && <div className="video-state" role="alert"><p>{error}</p><button type="button" onClick={refresh}>查询状态</button></div>}
+    {error && <div className="video-state" role="alert"><p>{error}</p>
+      {(!content || running) && <button type="button" onClick={refresh}>查询状态</button>}
+    </div>}
     {!error && (running || !content) && <div className="video-state">
       <ol className="video-steps" aria-label="视频处理阶段">
         {["获取来源", "准备转录", "生成摘要"].map((label, index) => <li key={label}
@@ -162,22 +191,43 @@ export function VideoReader({ api, resource, classifications, onEdit, hideOvervi
       </ol>
       <strong role="status">{progressLabel}</strong>
       {elapsed > 0 && <span className="video-elapsed">当前阶段已等待 {elapsed} 秒</span>}
-      {total > 0 && <div className="video-transcription-progress">
+      {total > 0 && content?.videoMode !== "cloud" && <div className="video-transcription-progress">
         <span>已完成 {videoTimeLabel(processed)} / {videoTimeLabel(total)}</span>
         <progress aria-label="已完成的转写时长" value={processed} max={total} />
       </div>}
       <p>可以离开此页，处理会在后台继续。</p>
     </div>}
-    {!error && canStart && <div className="video-state">
-      <h3>{content?.errorCode ? "暂时无法生成视频摘要" : "准备分析这个视频"}</h3>
-      <p>{content?.errorCode ? (failures[content.errorCode] ?? "视频处理未完成，可以重试。") : "将先尝试获取字幕，无字幕时使用本机转写。"}</p>
-      {processed > 0 && <p>已保留前 {videoTimeLabel(processed)} 的转写。重试会优先复用本机音轨，从断点继续。</p>}
-      <button type="button" className="primary" onClick={() => void retry()} disabled={busy || cooldown > 0}>
+    {canStart && <div className="video-state">
+      <h3>{content?.errorCode ? "视频转写未完成" : choose ? "选择转写方式" : "准备分析这个视频"}</h3>
+      <p>{content?.errorCode ? (failures[content.errorCode] ?? "视频处理未完成，可以重试。")
+        : choose ? "未找到覆盖当前分 P 的可用字幕，转写后可生成摘要和时间戳。"
+          : "将先尝试获取字幕，无字幕时再准备语音转写。"}</p>
+      {processed > 0 && <p>本机已保留前 {videoTimeLabel(processed)} 的转写，使用本机转写可从断点继续。</p>}
+      {choose && quote ? <div className="video-transcription-options">
+        {cloudAllowed && <div>
+          <strong>云端快转 · 阿里云百炼 Fun-ASR</strong>
+          <p>当前分 P 时长 {videoTimeLabel(quote)}，预计占用 {videoTimeLabel(quote)} 测试额度。音轨会上传至百炼私有临时存储。</p>
+          <button type="button" className="primary" onClick={() => void retry("cloud")} disabled={busy || cooldown > 0}>
+            {content?.videoMode === "cloud" && content.status === "failed" ? "重试云端快转" : "确认使用云端快转"}
+          </button>
+        </div>}
+        <div>
+          <strong>本机转写</strong>
+          <p>音轨留在 Knowvia 服务所在机器，使用本机语音模型生成转录。</p>
+          <button type="button" onClick={() => void retry("local")} disabled={busy || cooldown > 0}>使用本机转写</button>
+        </div>
+        {busy && <p role="status">正在提交转写任务…</p>}
+        {cooldown > 0 && <p>{cooldown} 秒后可重试</p>}
+      </div> : <button type="button" className="primary" onClick={() => void retry()} disabled={busy || cooldown > 0}>
         {busy ? "正在提交…" : cooldown ? `${cooldown} 秒后可重试` : content?.errorCode ? "重试获取" : "开始分析"}
-      </button>
+      </button>}
     </div>}
     {ready && content.bodyVersion && <>
-      <p className="video-source-tag"><Captions size={16} /> {content.videoPhase === "video_subtitle" ? "来源字幕" : "本机语音转写"} · {rows.length} 段</p>
+      <p className="video-source-tag"><Captions size={16} /> {content.videoPhase === "video_subtitle" ? "来源字幕"
+        : content.videoPhase === "video_cloud_asr" ? "百炼云端快转" : "本机语音转写"} · {rows.length} 段
+        {content.videoPhase === "video_cloud_asr" && content.videoCloudUsageMs != null
+          && ` · 有效语音 ${videoTimeLabel(Math.round(content.videoCloudUsageMs / 1000))}`}
+      </p>
       <ReadingAssistancePanel key={content.bodyVersion} api={api} resourceId={resourceId}
         bodyVersion={content.bodyVersion} hasOriginalOutline={false}
         onSaveVideoSummary={() => setNoteSource({ resourceId, summaryVersion: content.bodyVersion! })}

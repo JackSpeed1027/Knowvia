@@ -22,6 +22,7 @@ class VideoSourcesTest {
 
     private static WebContentService.Content content(String url) {
         return new WebContentService.Content("ready", "测试视频", "[t=99999] 越界时间\n\n[t=75] 第二段原始转录",
-                url, null, false, null, "video", null, null, List.of(), null, null, "video_asr", null, null);
+                url, null, false, null, "video", null, null, List.of(), null, null, "video_asr", null, null,
+                null, false, null, null);
     }
 }

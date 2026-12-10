@@ -33,7 +33,7 @@ Set-Location apps/backend
 
 ## B 站视频总结的本地工具
 
-视频与网页共用收藏入口。前端在收藏前提示自动摘要会把转录文本发送到工作空间配置的模型。后端用独立视频任务获取字幕或音轨，无字幕时本地转写，音轨不会交给模型服务。
+视频与网页共用收藏入口。前端在收藏前提示自动摘要会把转录文本发送到工作空间配置的模型。后端用独立视频任务获取字幕或音轨，默认无字幕时在本机转写。
 
 在仓库根目录准备隔离的 Python 环境。需要在 PATH 中提供 FFmpeg。首次准备语音模型需要联网，运行转写时只读模型缓存。
 
@@ -49,6 +49,18 @@ Set-Location apps/backend
 如从其他目录启动 JAR，将 `KNOWVIA_VIDEO_SCRIPT` 指向仓库内 `apps/backend/tools/bilibili/transcribe.py` 的绝对路径。语音模型默认 `small`，可用 `KNOWVIA_VIDEO_ASR_MODEL` 指定已下载的模型。适配器固定使用 yt-dlp 2026.12.6 和 faster-whisper 1.2.1，可分别更新并用相同视频回归；它们的上游许可分别见 [yt-dlp](https://github.com/yt-dlp/yt-dlp) 和 [faster-whisper](https://github.com/SYSTRAN/faster-whisper)。
 
 普通视频支持 BV/AV 链接、能展开到视频的 b23.tv 短链和指定分 P，单 P 上限为 60 分钟。每完成两分钟音轨就持久化一个转写检查点；重试优先使用同一资料的一天期本地临时音轨，完成后清除缓存。缓存过期时会重新获取音轨，文件指纹一致仍可继续。长视频摘要按时段生成，问答在全片中匹配片段。验收时可用 [短视频](https://www.bilibili.com/video/BV1Qwby6DEu1/) 和 [约 40 分钟的 Docker 教程](https://www.bilibili.com/video/BV1THKyzBER6/) 检查两个流程。
+
+### 可选的 Fun-ASR 快转内测
+
+在启动 Java 的终端设置北京地域百炼工作空间 ID、该空间的独立 API 密钥和整套部署可预留的测试秒数。默认额度为 `0`，快转关闭。
+
+```powershell
+$env:KNOWVIA_FUN_ASR_WORKSPACE = '<百炼北京地域工作空间 ID>'
+$env:KNOWVIA_FUN_ASR_KEY = Read-Host '百炼 API 密钥' -MaskInput
+$env:KNOWVIA_FUN_ASR_ALLOWANCE_SECONDS = '3000'
+```
+
+从同一个终端启动后端，收藏一个没有可用字幕的普通视频，在详情选择快转。使用约 40 分钟的教程验收时，为它预留至少对应的时长额度。额度是 Knowvia 部署内测的预留上限，百炼账户侧按供应商规则计费。临时存储及任务协议见 [百炼临时文件文档](https://www.alibabacloud.com/help/en/model-studio/get-temporary-file-url) 和 [Fun-ASR HTTP API](https://help.aliyun.com/en/model-studio/fun-asr-recorded-speech-recognition-http-api)。
 
 ## B2 本地邮件与账户验收
 

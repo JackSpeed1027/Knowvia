@@ -10,6 +10,7 @@ const labels: Record<string, string> = {
   not_started: "尚未提取",
   queued: "等待提取",
   fetching: "正在提取",
+  awaiting_transcription: "待选择转写方式",
   ready: "正文已就绪",
   failed: "提取失败",
   needs_refresh: "待重新提取",

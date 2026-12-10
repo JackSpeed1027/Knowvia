@@ -148,6 +148,11 @@ class LibraryService {
         return webContent.requestExtraction(workspaceId, resourceId);
     }
 
+    public WebContentService.Content transcribeVideo(UUID workspaceId, String principal, UUID resourceId, String mode) {
+        requireResource(workspaceId, principal, resourceId);
+        return webContent.requestVideoTranscription(workspaceId, resourceId, mode);
+    }
+
     /** 内容衍生接口共享工作空间与资料的两层归属校验。 */
     void requireResource(UUID workspaceId, String principal, UUID resourceId) {
         requireWorkspace(workspaceId, principal);

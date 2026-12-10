@@ -90,7 +90,14 @@ class PostgresStartupIT {
         var migrations = jdbc.sql("select count(*) from " + schema + ".flyway_schema_history where version is not null and success")
                 .query(Long.class)
                 .single();
-        assertThat(migrations).isEqualTo(19);
+        assertThat(migrations).isEqualTo(20);
+        // 检查 V20 在 PostgreSQL 实际登记的字段注释，不以迁移源码中的文字代替。
+        assertThat(jdbc.sql("""
+                SELECT col_description('web_content'::regclass, attnum)
+                FROM pg_attribute
+                WHERE attrelid='web_content'::regclass AND attname IN ('video_mode', 'video_duration_seconds',
+                    'video_cloud_reserved_seconds', 'video_cloud_usage_ms', 'video_cloud_checkpoint')
+                """).query(String.class).list()).hasSize(5).allMatch(comment -> comment != null && !comment.isBlank());
         assertThat(jdbc.sql("""
                 SELECT col_description('web_content'::regclass, attnum)
                 FROM pg_attribute WHERE attrelid='web_content'::regclass AND attname='video_checkpoint'

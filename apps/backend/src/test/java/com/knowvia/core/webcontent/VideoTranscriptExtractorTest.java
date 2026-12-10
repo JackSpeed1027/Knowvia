@@ -27,6 +27,6 @@ class VideoTranscriptExtractorTest {
     }
 
     private static VideoTranscriptExtractor.Result result(String url, List<VideoTranscriptExtractor.Segment> rows) {
-        return new VideoTranscriptExtractor.Result("视频", null, null, url, "video_asr", rows, null);
+        return new VideoTranscriptExtractor.Result("视频", null, null, url, "video_asr", rows, null, null, null);
     }
 }

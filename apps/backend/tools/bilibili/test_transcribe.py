@@ -4,9 +4,11 @@ import unittest
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 
-from transcribe import SourceError, caption_segments, media_digest, normalize_video, parse_timed_text, read_checkpoint, resume_audio
+from transcribe import (SourceError, caption_segments, media_digest, normalize_video, parse_timed_text,
+                        read_checkpoint, resume_audio, transcribe)
 
 
 class VideoSourceTest(unittest.TestCase):
@@ -56,6 +58,23 @@ class VideoSourceTest(unittest.TestCase):
         info = {"duration": 10, "subtitles": {"zh-CN": [{"ext": "json", "data": caption}]}}
         self.assertEqual(caption_segments(info), [(1.0, 7.0, "开头"), (8.0, 10.0, "结尾")])
         self.assertEqual(caption_segments({**info, "duration": 100}), [])
+
+    def test_probe_prefers_subtitles_and_quotes_without_downloading_audio(self):
+        with TemporaryDirectory() as path:
+            folder = Path(path)
+            url = "https://www.bilibili.com/video/BV1QUCCBDEAC/?p=2"
+            client = MagicMock()
+            client.__enter__.return_value = client
+            info = {"extractor_key": "BiliBili", "id": "BV1QUCCBDEAC", "duration": 10.1,
+                    "url": "https://test.bilivideo.com/audio.m4a"}
+            client.extract_info.return_value = info
+            with patch.dict("sys.modules", {"yt_dlp": SimpleNamespace(YoutubeDL=lambda _: client)}):
+                quote = transcribe(url, folder, "small", mode="probe")
+                self.assertEqual((quote["source"], quote["duration"], quote["sourceUrl"]), ("video_choice", 11, url))
+                info["subtitles"] = {"zh-CN": [{"ext": "json", "data":
+                    '{"body":[{"from":0,"to":10,"content":"现有字幕"}]}'}]}
+                self.assertEqual(transcribe(url, folder, "small", mode="probe")["source"], "video_subtitle")
+            client.process_info.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -33,6 +33,11 @@ knowvia:
     python: ${KNOWVIA_VIDEO_PYTHON:python}
     script: ${KNOWVIA_VIDEO_SCRIPT:tools/bilibili/transcribe.py}
     model: ${KNOWVIA_VIDEO_ASR_MODEL:small}
+    cloud:
+      # 内测默认关闭。北京地域工作空间、密钥、部署总测试额度缺一不可。
+      workspace: ${KNOWVIA_FUN_ASR_WORKSPACE:}
+      key: ${KNOWVIA_FUN_ASR_KEY:}
+      allowance-seconds: ${KNOWVIA_FUN_ASR_ALLOWANCE_SECONDS:0}
   model:
     # 预设地址由后端配置，以免网页传入任意目标。主密钥由部署端独立保管。
     vault-master-key: ${KNOWVIA_MODEL_MASTER_KEY:}

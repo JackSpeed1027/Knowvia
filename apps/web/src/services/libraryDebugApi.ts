@@ -49,9 +49,14 @@ export type WebContent = {
   sourceDescription: string | null;
   retryAt: string | null;
   kind: "article" | "product" | "web" | "video" | null;
-  videoPhase?: "video_source" | "video_audio" | "video_transcribing" | "video_subtitle" | "video_asr" | null;
+  videoPhase?: "video_source" | "video_audio" | "video_transcribing" | "video_subtitle" | "video_asr"
+    | "video_cloud_upload" | "video_cloud_queued" | "video_cloud_running" | "video_cloud_asr" | null;
   videoCompletedSeconds?: number | null;
   videoTotalSeconds?: number | null;
+  videoDurationSeconds?: number | null;
+  videoCloudEnabled?: boolean;
+  videoMode?: "local" | "cloud" | null;
+  videoCloudUsageMs?: number | null;
   updatedAt?: string | null;
   author: string | null;
   publishedOn: string | null;
@@ -140,6 +145,9 @@ export function libraryApi(workspaceId: string) {
     detail: (resourceId: string) => run<Classified>(`/resources/${resourceId}`, "GET"),
     content: (resourceId: string) => run<WebContent>(`/resources/${resourceId}/content`, "GET"),
     retryContent: (resourceId: string) => run<WebContent>(`/resources/${resourceId}/content/retry`, "POST"),
+    // 只提交转写方式。分 P 时长、供应商和测试额度由后台确认。
+    transcribeVideo: (resourceId: string, mode: "local" | "cloud") =>
+      run<WebContent>(`/resources/${resourceId}/content/video-transcription`, "POST", { mode }),
     readingAssistance: (resourceId: string) =>
       run<ReadingAssistance>(`/resources/${resourceId}/reading-assistance`, "GET"),
     generateReadingAssistance: (resourceId: string, bodyVersion: string) =>

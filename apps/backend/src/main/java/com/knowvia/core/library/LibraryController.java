@@ -97,6 +97,15 @@ class LibraryController {
         return library.requestExtraction(workspaceId, authentication.getName(), resourceId);
     }
 
+    // 快转请求复用正文的空间与资料授权，浏览器不能传入音轨地址或供应商参数。
+    @PostMapping("/resources/{resourceId}/content/video-transcription")
+    WebContentService.Content transcribeVideo(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,
+                                               @RequestBody VideoTranscriptionRequest request, Authentication authentication) {
+        return library.transcribeVideo(workspaceId, authentication.getName(), resourceId, request.mode());
+    }
+
+    record VideoTranscriptionRequest(String mode) {}
+
     @GetMapping("/resources/{resourceId}/reading-assistance")
     ReadingAssistanceService.View readingAssistance(@PathVariable UUID workspaceId, @PathVariable UUID resourceId,
                                                      Authentication authentication) {

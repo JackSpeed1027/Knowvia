@@ -1,4 +1,4 @@
-"""仅处理规范 B 站视频链接，向核心后端返回字幕或带时间戳的本地转写。"""
+"""仅处理规范 B 站视频链接，输出元信息、字幕或带时间戳的转写。"""
 
 import json
 import hashlib
@@ -10,22 +10,14 @@ import sys
 import time
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
+from video_job import NoRedirect, SourceError, phase, publish_checkpoint
 
 MAX_SECONDS = 3600
 CHUNK_SECONDS = 120
 MAX_CAPTION_BYTES = 2 * 1024 * 1024
 VIDEO_PATH = re.compile(r"/video/(BV[A-Za-z0-9]{10}|av[0-9]{1,20})/?")
 SHORT_PATH = re.compile(r"/[A-Za-z0-9]{1,24}/?")
-
-
-class SourceError(Exception):
-    """只有已定义的失败代码会进入资料状态。"""
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def normalize_video(url):
@@ -114,10 +106,6 @@ def parse_timed_text(data):
     return spans
 
 
-def phase(folder, name):
-    (folder / "phase").write_text(name, encoding="ascii")
-
-
 def read_checkpoint(path, fingerprint, total):
     """只有同一音轨字节、同一模型和切分方式的检查点才能继续。"""
     empty = {"fingerprint": fingerprint, "completed": 0, "total": total, "segments": []}
@@ -134,12 +122,6 @@ def read_checkpoint(path, fingerprint, total):
     except (ValueError, AttributeError, OSError):
         pass
     return empty
-
-
-def publish_checkpoint(folder, checkpoint):
-    pending = folder / "checkpoint.next"
-    pending.write_text(json.dumps(checkpoint, ensure_ascii=False), encoding="utf-8")
-    pending.replace(folder / "checkpoint.json")
 
 
 def media_digest(audio):
@@ -214,11 +196,18 @@ def video_result(media, rows, source):
     }
 
 
-def transcribe(url, folder, model_name, cache=None):
+def transcribe(url, folder, model_name, cache=None, mode="local", quoted_seconds=0):
     import yt_dlp
 
-    if reused := resume_audio(cache, url, folder, model_name):
-        return reused
+    if mode == "cloud":
+        from fun_asr import read_state, transcribe_cloud
+        # 云端任务已经受理时只查原任务，不再次下载或提交。
+        if saved := read_state(folder, url):
+            rows, usage = transcribe_cloud(folder, saved["media"], task=saved["task"])
+            return video_result(saved["media"], rows, "video_cloud_asr") | {"usageMs": usage}
+    if mode == "local":
+        if reused := resume_audio(cache, url, folder, model_name):
+            return reused
     request_url = url
     url, part = normalize_video(url)
     options = {
@@ -260,6 +249,12 @@ def transcribe(url, folder, model_name, cache=None):
                     or audio_url.port not in (None, 443)
                     or not audio_host.endswith((".bilivideo.com", ".bilivideo.cn"))):
                 raise SourceError("video_audio_unavailable")
+            duration = math.ceil(info["duration"])
+            if mode == "probe" or (mode == "cloud" and duration != quoted_seconds):
+                # 分 P 时长变更时重新报价，用户再次确认后才上传音轨。
+                return {key: media[key] for key in ("title", "author", "description", "sourceUrl")} | {
+                    "source": "video_choice", "duration": duration,
+                }
             phase(folder, "video_audio")
             try:
                 client.process_info(info)
@@ -268,6 +263,12 @@ def transcribe(url, folder, model_name, cache=None):
             audio = Path(client.prepare_filename(info))
             if not audio.is_file():
                 raise SourceError("video_audio_unavailable")
+            if mode == "cloud":
+                extension = audio.suffix.removeprefix(".").lower()
+                if not re.fullmatch(r"[a-z0-9]{1,8}", extension):
+                    raise SourceError("video_cloud_result_invalid")
+                rows, usage = transcribe_cloud(folder, media, audio=audio, extension=extension)
+                return video_result(media, rows, "video_cloud_asr") | {"usageMs": usage}
             if cache is not None:
                 pending = cache.with_suffix(f".audio.{folder.name}.part")
                 shutil.copyfile(audio, pending)
@@ -281,7 +282,8 @@ def transcribe(url, folder, model_name, cache=None):
 if __name__ == "__main__":
     output = Path(sys.argv[2])
     try:
-        result = transcribe(sys.argv[1], output, sys.argv[3], Path(sys.argv[4]) if len(sys.argv) > 4 else None)
+        result = transcribe(sys.argv[1], output, sys.argv[3], Path(sys.argv[4]) if len(sys.argv) > 4 else None,
+                            sys.argv[5] if len(sys.argv) > 5 else "local", int(sys.argv[6]) if len(sys.argv) > 6 else 0)
     except SourceError as failure:
         result = {"error": str(failure)}
     except (ImportError, FileNotFoundError):

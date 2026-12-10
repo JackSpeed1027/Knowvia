@@ -19,7 +19,8 @@ import tools.jackson.databind.ObjectMapper;
 /** 调用独立视频工具，只接收已校验的 B 站来源及有界的纯文本转录。 */
 @Component
 class VideoTranscriptExtractor {
-    private static final Set<String> PHASES = Set.of("video_audio", "video_transcribing");
+    private static final Set<String> PHASES = Set.of("video_audio", "video_transcribing", "video_cloud_upload",
+            "video_cloud_queued", "video_cloud_running");
     private static final Pattern SAFE_SOURCE = Pattern.compile("https://www\\.bilibili\\.com/video/BV[A-Za-z0-9]{10}/\\?p=[1-9][0-9]{0,3}");
     private static final int MAX_RESULT_BYTES = 1_048_576;
     private static final Duration TIMEOUT = Duration.ofMinutes(45);
@@ -32,12 +33,15 @@ class VideoTranscriptExtractor {
     private final String python;
     private final Path script;
     private final String model;
+    private final CloudVideoSettings cloud;
 
     VideoTranscriptExtractor(ObjectMapper json,
+                            CloudVideoSettings cloud,
                             @Value("${knowvia.video.python:python}") String python,
                             @Value("${knowvia.video.script:tools/bilibili/transcribe.py}") String script,
                             @Value("${knowvia.video.model:small}") String model) {
         this.json = json;
+        this.cloud = cloud;
         this.python = python;
         this.script = Path.of(script).toAbsolutePath();
         this.model = model;
@@ -45,6 +49,8 @@ class VideoTranscriptExtractor {
 
     Result extract(WebContentRepository.Job job, Predicate<Progress> progress) {
         if (!Files.isRegularFile(script)) return Result.failure("video_tools_unavailable");
+        boolean cloudJob = "cloud".equals(job.mode());
+        if (cloudJob && !cloud.enabled()) return Result.failure("video_cloud_unavailable");
         Path directory = null;
         Process process = null;
         try {
@@ -56,7 +62,9 @@ class VideoTranscriptExtractor {
                 Files.createDirectories(cacheRoot, java.nio.file.attribute.PosixFilePermissions.asFileAttribute(
                         java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")));
             } else Files.createDirectories(cacheRoot);
-            var builder = new ProcessBuilder(python, script.toString(), job.url(), directory.toString(), model, cache.toString());
+            String mode = job.mode() != null ? job.mode() : cloud.enabled() ? "probe" : "local";
+            var builder = new ProcessBuilder(python, script.toString(), job.url(), directory.toString(), model,
+                    cache.toString(), mode, String.valueOf(job.duration() == null ? 0 : job.duration()));
             // 子进程不继承后端配置或密钥。保留系统路径、系统运行目录与本地模型缓存所需信息。
             var env = builder.environment();
             env.keySet().removeIf(key -> !Set.of("PATH", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE",
@@ -64,6 +72,11 @@ class VideoTranscriptExtractor {
                     .contains(key.toUpperCase(java.util.Locale.ROOT)));
             env.put("HF_HUB_OFFLINE", "1");
             env.put("PYTHONUTF8", "1");
+            if (cloudJob) {
+                // 仅已授权的快转进程得到独立凭据，普通取源和本机转写都不可见。
+                env.put("KNOWVIA_FUN_ASR_KEY", cloud.secret());
+                env.put("KNOWVIA_FUN_ASR_WORKSPACE", cloud.workspace());
+            }
             builder.redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD);
             process = builder.start();
             process.getOutputStream().close();
@@ -78,18 +91,19 @@ class VideoTranscriptExtractor {
                     String value = Files.readString(phaseFile);
                     if (PHASES.contains(value)) phase = value;
                 }
-                var checkpoint = checkpoint(directory, previous.checkpoint());
+                var checkpoint = checkpoint(directory, previous.checkpoint(), cloudJob);
                 var current = new Progress(phase, checkpoint);
                 if (!current.equals(previous) || System.nanoTime() >= heartbeatAt) {
                     // 只有当前持有租约的后台进程可以推进。被其他进程接管时立即退出。
                     if (!progress.test(new Progress(phase, java.util.Objects.equals(checkpoint, previous.checkpoint()) ? null : checkpoint))) {
                         return Result.failure("worker_interrupted");
                     }
+                    if (cloudJob && checkpoint != null) acknowledgeCloudCheckpoint(directory, checkpoint);
                     previous = current;
                     heartbeatAt = System.nanoTime() + HEARTBEAT;
                 }
             }
-            String finalCheckpoint = checkpoint(directory, previous.checkpoint());
+            String finalCheckpoint = checkpoint(directory, previous.checkpoint(), cloudJob);
             if (!java.util.Objects.equals(finalCheckpoint, previous.checkpoint())
                     && !progress.test(new Progress(phase, finalCheckpoint))) return Result.failure("worker_interrupted");
             Path resultFile = directory.resolve("result.json");
@@ -146,13 +160,17 @@ class VideoTranscriptExtractor {
         }
     }
 
-    private String checkpoint(Path directory, String previous) {
+    private String checkpoint(Path directory, String previous, boolean cloudJob) {
         Path file = directory.resolve("checkpoint.json");
         try {
             if (!Files.isRegularFile(file) || Files.size(file) > MAX_RESULT_BYTES) return previous;
             String data = Files.readString(file);
             if (data.equals(previous)) return previous;
             var value = json.readTree(data);
+            if (cloudJob) {
+                return value.path("token").asString("").matches("[a-f0-9]{32}")
+                        && value.path("cloudState").asString("").matches("submitting|accepted|rejected") ? data : previous;
+            }
             int total = value.path("total").asInt(-1);
             int completed = value.path("completed").asInt(-1);
             return total > 0 && total <= 3600 && completed >= 0 && completed <= total
@@ -161,6 +179,12 @@ class VideoTranscriptExtractor {
             // Windows 上读文件与原子替换相撞时沿用最近已读取的检查点。
             return previous;
         }
+    }
+
+    private void acknowledgeCloudCheckpoint(Path directory, String checkpoint) throws IOException {
+        // 供应商提交前先等待数据库确认。进程中断时有标记可拦截不确定状态的重复计费。
+        String token = json.readTree(checkpoint).path("token").asString();
+        Files.writeString(directory.resolve("cloud-ack"), token);
     }
 
     private static void removeTemporaryFiles(Path directory) {
@@ -176,15 +200,19 @@ class VideoTranscriptExtractor {
     record Progress(String phase, String checkpoint) {}
 
     record Result(String title, String author, String description, String sourceUrl, String source,
-                  List<Segment> segments, String error) {
+                  List<Segment> segments, String error, Integer duration, Integer usageMs) {
         static Result failure(String code) {
-            return new Result(null, null, null, null, null, null, code);
+            return new Result(null, null, null, null, null, null, code, null, null);
         }
 
         Result validated() {
             if (error != null) return error.matches("video_[a-z_]+") ? this : failure("video_processing_failed");
-            if (sourceUrl == null || !SAFE_SOURCE.matcher(sourceUrl).matches()
-                    || !("video_asr".equals(source) || "video_subtitle".equals(source))
+            if (sourceUrl == null || !SAFE_SOURCE.matcher(sourceUrl).matches()) return failure("video_processing_failed");
+            if ("video_choice".equals(source)) {
+                return duration != null && duration > 0 && duration <= 3600 ? this : failure("video_processing_failed");
+            }
+            if (!Set.of("video_asr", "video_subtitle", "video_cloud_asr").contains(source == null ? "" : source)
+                    || (usageMs != null && (usageMs < 0 || usageMs > 3_602_000))
                     || segments == null || segments.isEmpty() || segments.size() > 4000
                     || segments.stream().anyMatch(row -> row == null || row.second() < 0 || row.second() > 86400
                         || row.text() == null || row.text().isBlank() || row.text().length() > 4000
