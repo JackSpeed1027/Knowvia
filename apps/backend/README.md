@@ -4,6 +4,8 @@ B 后端使用 Java 21 和 PostgreSQL 18.7，启动时自动应用 Flyway 迁移
 
 ## 在 Windows 上启动
 
+已完成本机配置且已安装前端依赖时，双击仓库根目录的 `Start-Knowvia.cmd`。脚本检查 Docker Desktop，启动数据库、邮件服务、Java 和 Vite，确认前端能访问后端后打开浏览器。日志位于 `output/knowvia-acceptance-runtime/`。重复执行会复用健康服务。修改后端代码后需先停止原 Java 服务，再双击启动以触发重新打包。
+
 启动使用 Linux 引擎的 Docker Desktop。在仓库根目录打开 PowerShell，首次初始化本地配置后启动数据库。
 
 ```powershell
