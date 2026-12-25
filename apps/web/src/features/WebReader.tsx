@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { workspaceError, type LibraryApi, type QuestionSelection, type Resource, type WebContent } from "../services/libraryDebugApi";
+import { StatusBadge } from "../components/WorkspaceUI";
 import { ReadingAssistancePanel } from "./ReadingAssistancePanel";
 import { ResourceQuestionPanel } from "./ResourceQuestionPanel";
 import { SaveExcerptPanel } from "./SaveExcerptPanel";
@@ -79,6 +80,8 @@ type ReaderProps = {
   onEdit?: () => void;
   initialSource?: { version: string; paragraph: number };
   initialQuestionId?: string;
+  hideOverviewHeading?: boolean;
+  onTitleChange?: (title: string) => void;
 };
 
 /** 旧网页仍使用原有阅读布局。B 站使用独立的转录与时间戳视图。 */
@@ -87,7 +90,7 @@ export function WebReader(props: ReaderProps) {
 }
 
 /** 只渲染服务端提取的纯文本。关闭资料详情时取消后续轮询。 */
-function ArticleReader({ api, resource, classifications, onEdit, initialSource, initialQuestionId }: ReaderProps) {
+function ArticleReader({ api, resource, classifications, onEdit, initialSource, initialQuestionId, hideOverviewHeading = false, onTitleChange }: ReaderProps) {
   const resourceId = resource.id;
   const [content, setContent] = useState<WebContent>();
   const [error, setError] = useState("");
@@ -140,6 +143,10 @@ function ArticleReader({ api, resource, classifications, onEdit, initialSource, 
   }
 
   const title = resourceDisplayTitle(resource, content?.title);
+  // 外层独立详情复用同一标题，正文提取成功后不能继续显示 URL 域名占位。
+  useEffect(() => {
+    onTitleChange?.(title);
+  }, [onTitleChange, title]);
   const isArticle = content?.kind === "article";
   const readable = content?.status === "ready" && isArticle && Boolean(content.body);
   const sourceMismatch = Boolean(initialSource && !acceptCurrent && content && initialSource.version !== content.bodyVersion);
@@ -159,7 +166,7 @@ function ArticleReader({ api, resource, classifications, onEdit, initialSource, 
     return () => clearInterval(timer);
   }, [retryAt]);
   const cooling = retryAt ? Math.max(0, Math.ceil((Date.parse(retryAt) - now) / 1000)) : 0;
-  const source = <a href={resource.url} target="_blank" rel="noreferrer">打开原网页 ↗</a>;
+  const source = <a className="source-external-link" href={resource.url} target="_blank" rel="noreferrer">打开原网页 ↗</a>;
   const paragraphId = `web-source-${resourceId}`;
 
   // 从概览切到阅读后，等正文挂载再定位。焦点与滚动位置一起交给目标段落。
@@ -225,8 +232,9 @@ function ArticleReader({ api, resource, classifications, onEdit, initialSource, 
 
   return (
     <section className="web-reader resource-overview" aria-label="资料概览">
-      <h2 ref={overviewTitle} tabIndex={-1}>{title}</h2>
-      <p className="resource-meta">{metadata}{content?.kind === "product" ? " · 商品页" : ""}</p>
+      {!hideOverviewHeading && <><h2 ref={overviewTitle} tabIndex={-1}>{title}</h2>
+        <p className="resource-meta">{metadata}{content?.kind === "product" ? " · 商品页" : ""}</p></>}
+      {hideOverviewHeading && <h2 ref={overviewTitle} tabIndex={-1} className="sr-only">{title}</h2>}
       <div className="bar resource-overview-actions">
         {readable && <button type="button" className="primary" onClick={() => openParagraph(null)}>阅读全文</button>}
         {readable && <button type="button" onClick={() => startQuestion(selection)}>就这篇资料提问</button>}
@@ -245,7 +253,10 @@ function ArticleReader({ api, resource, classifications, onEdit, initialSource, 
         </ul>
       )}
       {error && <p role="alert">{error} <button type="button" onClick={() => setRefresh((value) => value + 1)}>刷新状态</button></p>}
-      {!error && <p className="resource-meta" role="status">{content ? webContentLabel(status) : "正在读取网页信息…"}</p>}
+      {!error && <div className="resource-processing-status" role="status">{content
+        ? <StatusBadge tone={status === "failed" ? "danger" : status === "ready" || status === "metadata_ready" ? "success"
+          : status === "queued" || status === "fetching" ? "info" : "neutral"}>{webContentLabel(status)}</StatusBadge>
+        : <StatusBadge tone="info">正在读取网页信息…</StatusBadge>}</div>}
       {status === "needs_refresh" && <p>建议重新提取这条资料，以确认正文内容。</p>}
       {(status === "failed" || (status === "metadata_ready" && content?.errorCode)) &&
         <p>{extractionIssue(content?.errorCode ?? "")}{cooling > 0 && ` ${cooling} 秒后可重试。`}</p>}

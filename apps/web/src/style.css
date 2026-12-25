@@ -1367,6 +1367,988 @@ button[aria-pressed="true"] {
   background: var(--pale);
   color: var(--brand);
 }
+
+/* 正式工作空间：内容优先的页面框架与共享任务组件。 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+.workspace-app {
+  min-height: 100vh;
+  background: var(--bg);
+}
+.workspace-app .sidebar {
+  width: 232px;
+  padding: 20px 12px;
+  background: var(--sidebar);
+}
+.workspace-app .shell {
+  margin-left: 232px;
+}
+.brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-end: 6px;
+}
+.sidebar-close {
+  display: none;
+  border: 0;
+  background: transparent;
+}
+.workspace-app .real-workspace-label {
+  margin: 22px 4px 16px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  font-size: 13px;
+}
+.real-workspace-label span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.workspace-app .real-workspace-nav .nav {
+  min-height: 40px;
+  border-radius: 8px;
+  font-size: 13px;
+  text-decoration: none;
+}
+.workspace-app .real-workspace-nav .nav.chosen {
+  background: var(--pale);
+  box-shadow: inset 3px 0 var(--brand);
+}
+.workspace-app .bottom {
+  padding-inline: 8px;
+}
+.workspace-app .bottom a {
+  display: block;
+  padding: 8px 4px;
+  font-size: 12px;
+}
+.workspace-app .bottom small {
+  padding: 0 4px;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.workspace-app .top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 64px;
+  padding: 0 26px;
+  background: var(--surface);
+}
+.top-location,
+.top-actions,
+.top-search,
+.account-menu summary {
+  display: flex;
+  align-items: center;
+}
+.top-location {
+  min-width: 0;
+  gap: 10px;
+}
+.top-location small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.top-actions {
+  gap: 8px;
+}
+.top-search {
+  width: 220px;
+  min-height: 36px;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+}
+.top-search:hover {
+  border-color: var(--brand);
+  background: var(--surface);
+}
+.top-search kbd {
+  display: inline-flex;
+  margin-left: auto;
+  padding: 1px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-size: 10px;
+  font-family: inherit;
+}
+.top-icon-button {
+  width: 36px;
+  padding: 0;
+}
+.account-menu {
+  position: relative;
+}
+.account-menu summary {
+  gap: 8px;
+  min-height: 38px;
+  padding: 3px 5px;
+  border-radius: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+.account-menu summary::-webkit-details-marker {
+  display: none;
+}
+.account-menu summary:hover {
+  background: var(--subtle);
+}
+.account-avatar {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--avatar);
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 650;
+}
+.account-email {
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 12px;
+}
+.account-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 10;
+  display: grid;
+  gap: 10px;
+  width: 280px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--elevated);
+  box-shadow: 0 12px 36px #172d3224;
+}
+.account-popover strong,
+.account-popover small {
+  overflow-wrap: anywhere;
+}
+.account-popover label {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.account-popover label select {
+  width: auto;
+}
+.workspace-app .content {
+  max-width: 1320px;
+  padding: 30px clamp(20px, 3vw, 44px) 64px;
+}
+.workspace-page-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 24px;
+}
+.workspace-page-header > div:first-child {
+  min-width: 0;
+}
+.workspace-page-header h1 {
+  margin: 3px 0 7px;
+  font-size: 28px;
+  line-height: 1.25;
+  letter-spacing: -0.5px;
+}
+.workspace-eyebrow {
+  color: var(--brand);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .06em;
+}
+.workspace-page-description {
+  max-width: 660px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.workspace-page-actions,
+.home-start-actions,
+.dialog-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.dialog-actions {
+  justify-content: flex-end;
+  margin-top: 6px;
+}
+.button-like {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: var(--control);
+  padding: 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface);
+  color: var(--ink);
+  text-decoration: none;
+}
+.workspace-notice {
+  margin: 0 0 16px;
+  padding: 11px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 13px;
+}
+.notice-success {
+  border-color: var(--success);
+  background: var(--success-bg);
+}
+.notice-danger {
+  border-color: var(--danger);
+  background: var(--danger-bg);
+}
+.status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--subtle);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.status-success {
+  background: var(--success-bg);
+  color: var(--success);
+}
+.status-warning {
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+.status-danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.status-info {
+  background: var(--info-bg);
+  color: var(--info);
+}
+.workspace-empty-state {
+  padding: 42px 24px;
+  border: 1px dashed var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  text-align: center;
+}
+.workspace-empty-state h2 {
+  margin-bottom: 8px;
+  font-size: 17px;
+}
+.workspace-empty-state p {
+  max-width: 520px;
+  margin: 0 auto 18px;
+}
+.workspace-empty-state .bar {
+  justify-content: center;
+}
+.workspace-loading {
+  display: grid;
+  gap: 10px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.workspace-skeleton {
+  display: block;
+  height: 54px;
+  border-radius: 8px;
+  background: var(--subtle);
+  animation: workspace-pulse 1.4s ease-in-out infinite alternate;
+}
+@keyframes workspace-pulse {
+  to { opacity: .52; }
+}
+
+/* 工作台：先呈现可继续的工作，再提供最近内容。 */
+.workspace-home {
+  display: grid;
+  gap: 18px;
+}
+.home-start {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 24px 26px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.home-start h2 {
+  margin: 5px 0 6px;
+  font-size: 22px;
+}
+.home-start p {
+  margin: 0;
+}
+.home-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.home-summary a {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 15px 16px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: var(--surface);
+  color: var(--muted);
+  text-decoration: none;
+}
+.home-summary a:hover {
+  border-color: var(--brand);
+  background: var(--surface);
+}
+.home-summary svg {
+  color: var(--brand);
+}
+.home-summary strong {
+  color: var(--ink);
+  font-size: 20px;
+}
+.home-onboarding {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.home-onboarding article {
+  padding: 24px;
+}
+.home-onboarding article + article {
+  border-left: 1px solid var(--line);
+}
+.home-onboarding article > span {
+  color: var(--brand);
+  font-size: 12px;
+  font-weight: 650;
+}
+.home-onboarding h3 {
+  margin: 10px 0 6px;
+  font-size: 16px;
+}
+.home-onboarding p {
+  margin: 0;
+}
+.home-content-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(280px, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+.home-section {
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+}
+.home-recent-resources {
+  grid-row: span 2;
+}
+.home-section header {
+  margin-bottom: 10px;
+}
+.home-section header h2 {
+  font-size: 16px;
+}
+.home-section header a {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  text-decoration: none;
+}
+.home-section ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.home-section li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 0;
+  border-top: 1px solid var(--line);
+}
+.home-section li > a:first-child {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 0;
+  gap: 12px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.home-section li > a:first-child:hover {
+  background: transparent;
+}
+.home-section li strong,
+.home-section li small {
+  display: block;
+}
+.home-section li strong {
+  font-size: 13px;
+  line-height: 1.5;
+}
+.home-section li small {
+  margin-top: 3px;
+}
+.home-note-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.home-note-list li a {
+  font-weight: 550;
+}
+.home-note-list time {
+  color: var(--muted);
+  font-size: 11px;
+}
+.home-topics > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.home-topics > div a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--pale);
+  text-decoration: none;
+}
+
+/* 资料列表：标题和状态优先，批量工具只在有明确选区时出现。 */
+.workspace-app .real-resource-list.card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.resource-list-header {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 16px;
+}
+.resource-list-header h2 {
+  font-size: 16px;
+}
+.resource-list-header p {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.compact-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.compact-filter select {
+  width: 180px;
+  margin: 0;
+}
+.resource-selection-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--brand);
+  border-radius: 10px;
+  background: var(--pale);
+}
+.resource-selection-bar label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 0 auto;
+  font-size: 12px;
+}
+.resource-selection-bar select {
+  width: auto;
+}
+.workspace-app .real-resource-items {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  list-style: none;
+}
+.workspace-app .workspace-resource-row {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 14px;
+  padding: 15px 18px;
+  border-top: 1px solid var(--line);
+}
+.workspace-app .workspace-resource-row:first-child {
+  border-top: 0;
+}
+.resource-select {
+  display: grid;
+  place-items: center;
+}
+.resource-open {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+  color: var(--ink);
+  text-decoration: none;
+}
+.resource-open:hover {
+  background: transparent;
+}
+.resource-open:hover strong {
+  color: var(--brand);
+}
+.workspace-app .real-resource-title {
+  flex: initial;
+  min-width: 0;
+}
+.real-resource-title strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.real-resource-title small {
+  margin-top: 3px;
+  font-size: 11px;
+}
+.resource-statuses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.resource-row-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.resource-row-actions button {
+  min-height: 32px;
+  padding: 5px 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.row-primary-action {
+  border-color: var(--brand);
+  color: var(--brand);
+}
+.resource-pagination {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* 专题目录与独立资料工作区。 */
+.catalog-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  margin-bottom: 18px;
+}
+.catalog-toolbar h2 {
+  font-size: 16px;
+}
+.catalog-toolbar p {
+  margin: 4px 0 0;
+  font-size: 12px;
+}
+.workspace-app .topic-catalog {
+  margin: 0;
+  gap: 14px;
+}
+.workspace-app .topic-catalog li {
+  padding: 18px;
+  box-shadow: none;
+}
+.topic-catalog h3 a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.tag-catalog {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tag-catalog li {
+  padding: 0;
+}
+.tag-catalog a {
+  display: block;
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+  text-decoration: none;
+}
+.bookmark-form > *,
+.catalog-create-form > *,
+.classification-form > * {
+  margin: 0;
+}
+.bookmark-form label,
+.catalog-create-form label,
+.classification-form > label {
+  margin: 0;
+}
+.form-introduction {
+  margin: 0;
+  font-size: 13px;
+}
+.classification-options {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.classification-options label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+}
+.detail-back-link {
+  margin-bottom: 14px;
+}
+.detail-back-link a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  text-decoration: none;
+}
+.resource-detail-page .resource-overview {
+  max-width: 920px;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.resource-overview-actions {
+  margin: 0 0 16px;
+}
+.source-external-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 34px;
+  padding: 5px 4px;
+  font-size: 13px;
+}
+.resource-processing-status {
+  margin: 14px 0;
+}
+.workspace-app .resource-description {
+  color: var(--ink);
+  line-height: 1.7;
+}
+.resource-classifications li {
+  background: var(--subtle);
+  font-size: 12px;
+}
+.reading-assistance {
+  margin-top: 24px;
+  padding-top: 20px;
+}
+.reading-assistance h3 {
+  margin: 0 0 14px;
+  font-size: 17px;
+}
+.reading-assistance h4 {
+  margin: 20px 0 8px;
+  font-size: 13px;
+}
+.workspace-app .reading-assistance .ai-summary,
+.workspace-app .reading-assistance li,
+.workspace-app .question-answer,
+.workspace-app .markdown-body p {
+  color: var(--ink);
+}
+.reading-assistance .ai-summary {
+  font-size: 15px;
+  line-height: 1.75;
+}
+.reading-assistance li {
+  line-height: 1.65;
+}
+.reading-assistance li button {
+  margin-left: 8px;
+  font-size: 12px;
+}
+.resource-detail-page .reading-view {
+  max-width: 1100px;
+  margin-inline: auto;
+  padding: 0 28px 32px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.resource-detail-page .reader-heading {
+  max-width: none;
+  padding-top: 22px;
+}
+.resource-detail-page .reader-heading h2 {
+  max-width: 760px;
+  font-size: 28px;
+}
+.resource-detail-page .question-reader-tools {
+  top: 64px;
+  z-index: 2;
+  margin: 16px 0 22px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.question-composer,
+.question-turn {
+  background: var(--surface);
+  box-shadow: none;
+}
+.question-citations summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+}
+.question-turn .note-action {
+  width: fit-content;
+  margin-bottom: 6px;
+}
+
+@media (max-width: 1100px) {
+  .home-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .workspace-app .workspace-resource-row {
+    grid-template-columns: 24px minmax(0, 1fr) auto;
+  }
+  .resource-statuses {
+    grid-column: 2;
+  }
+  .resource-row-actions {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+}
+@media (max-width: 900px) {
+  .home-content-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .home-recent-resources {
+    grid-row: auto;
+  }
+  .top-search {
+    width: 170px;
+  }
+  .account-email {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .workspace-app .sidebar {
+    width: 240px;
+  }
+  .workspace-app .shell {
+    margin: 0;
+  }
+  .workspace-app .top {
+    height: 56px;
+    padding: 0 12px;
+  }
+  .workspace-app .top small {
+    display: block;
+    max-width: 142px;
+  }
+  .top-search {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+    border: 0;
+  }
+  .top-search span,
+  .top-search kbd {
+    display: none;
+  }
+  .top-actions {
+    gap: 3px;
+  }
+  .sidebar-close {
+    display: inline-flex;
+  }
+  .account-popover {
+    position: fixed;
+    top: 54px;
+    right: 12px;
+    left: 12px;
+    width: auto;
+  }
+  .workspace-app .content {
+    padding: 20px 14px 44px;
+  }
+  .workspace-page-header {
+    gap: 14px;
+    margin-bottom: 20px;
+  }
+  .workspace-page-header h1 {
+    font-size: 25px;
+  }
+  .workspace-page-description {
+    font-size: 12px;
+  }
+  .workspace-page-actions {
+    flex-shrink: 0;
+  }
+  .home-start {
+    align-items: flex-start;
+    flex-direction: column;
+    padding: 20px;
+  }
+  .home-start h2 {
+    font-size: 20px;
+  }
+  .home-onboarding {
+    display: block;
+  }
+  .home-onboarding article + article {
+    border-top: 1px solid var(--line);
+    border-left: 0;
+  }
+  .home-section {
+    padding: 16px;
+  }
+  .home-section li {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .resource-list-header,
+  .catalog-toolbar {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .compact-filter {
+    width: 100%;
+  }
+  .compact-filter select {
+    flex: 1;
+    width: auto;
+  }
+  .resource-selection-bar label {
+    width: 100%;
+    margin-left: 0;
+  }
+  .workspace-app .workspace-resource-row {
+    grid-template-columns: 24px minmax(0, 1fr);
+    gap: 10px;
+    padding: 14px;
+  }
+  .resource-select {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  .resource-open {
+    grid-column: 2;
+    align-items: flex-start;
+  }
+  .resource-statuses {
+    grid-column: 2;
+  }
+  .resource-row-actions {
+    grid-column: 2;
+    grid-row: auto;
+    justify-content: flex-start;
+  }
+  .resource-row-actions button {
+    min-height: 36px;
+  }
+  .classification-options {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .resource-detail-page .resource-overview {
+    padding: 18px;
+  }
+  .resource-detail-page .reading-view {
+    padding: 0 14px 24px;
+  }
+  .resource-detail-page .reader-heading h2 {
+    font-size: 24px;
+  }
+  .resource-detail-page .question-reader-tools {
+    top: 56px;
+  }
+  .workspace-app .reader-text {
+    font-size: 16px;
+    line-height: 1.85;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .workspace-skeleton {
+    animation: none;
+  }
+}
 .options {
   max-height: 45vh;
   overflow: auto;

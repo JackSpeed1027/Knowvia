@@ -171,9 +171,10 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
                 {turn.answer.partial && <small className="resource-meta">{onSaveVideoAnswer
                   ? "已在整条转录中查找，本次回答依据选出的相关片段。" : "本次回答依据提供给模型的部分正文。"}</small>}
                 {!current && <p className="resource-meta">回答基于旧版正文，保留引文供核对。</p>}
-                {onSaveVideoAnswer && turn.status === "ready" && turn.answer.citations.length > 0 &&
-                  <button type="button" onClick={() => onSaveVideoAnswer(turn.id)}>将回答整理为笔记</button>}
-                {turn.answer.citations.length > 0 && <details className="question-citations" open>
+                {turn.status === "ready" && (onSaveVideoAnswer
+                  ? turn.answer.citations.length > 0 && <button type="button" onClick={() => onSaveVideoAnswer(turn.id)}>将回答整理为笔记</button>
+                  : <a className="note-action" href={`#/notes/from-question/${resourceId}/${turn.id}`}>整理为笔记</a>)}
+                {turn.answer.citations.length > 0 && <details className="question-citations">
                   <summary>原文依据（{turn.answer.citations.length}）</summary>
                   <ul>{turn.answer.citations.map(({ paragraph, quote, sourceUrl, timestamp }) => <li key={`${paragraph}-${quote}`}>
                     <blockquote>{quote}</blockquote>
@@ -182,7 +183,6 @@ export function ResourceQuestionPanel({ api, resourceId, bodyVersion, title, sel
                       : current && onJump && <button type="button" onClick={() => onJump(paragraph)}>查看原文第 {paragraph} 段</button>}
                   </li>)}</ul>
                 </details>}
-                {!onSaveVideoAnswer && turn.status === "ready" && <a className="note-action" href={`#/notes/from-question/${resourceId}/${turn.id}`}>整理为笔记</a>}
               </>}
             </li>
           );

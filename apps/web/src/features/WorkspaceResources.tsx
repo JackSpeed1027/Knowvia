@@ -1,32 +1,46 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { IconTile, Modal } from "../components/shared";
+import { useEffect, useState } from "react";
+import { Check, RotateCcw } from "lucide-react";
+import { IconTile } from "../components/shared";
+import { EmptyState, InlineNotice, LoadingBlock, StatusBadge } from "../components/WorkspaceUI";
 import { AuthRequestError } from "../services/authApi";
-import { WebReader, resourceDisplayTitle, webContentLabel } from "./WebReader";
-import { workspaceError, type LibraryApi, type Classified, type Folder, type Resource, type ResourcePage, type Tag } from "../services/libraryDebugApi";
+import { resourceDetailHash } from "../services/workspaceNavigation";
+import { resourceDisplayTitle, sourceHost, webContentLabel } from "./WebReader";
+import { workspaceError, type LibraryApi, type Folder, type Resource, type ResourcePage, type Tag } from "../services/libraryDebugApi";
 
 type Props = {
   api: LibraryApi;
   view: "inbox" | "resources";
   folderId?: string;
   initialTagId?: string;
+  initialCursor?: string;
   folders: Folder[];
   tags: Tag[];
   revision: number;
   onCount: (count: number) => void;
   onExpired: () => void;
+  onImport: () => void;
+  onTagChange: (tagId: string) => void;
+  onCursorChange: (cursor?: string) => void;
 };
 
-/** 同一资料列表服务于收件箱、全部资料及专题。每次切换筛选或分页都清空选择。 */
-export function WorkspaceResources({ api, view, folderId, initialTagId, folders, tags, revision, onCount, onExpired }: Props) {
+function contentTone(status?: string) {
+  if (status === "failed") return "danger" as const;
+  if (status === "queued" || status === "fetching") return "info" as const;
+  if (status === "ready") return "success" as const;
+  return "neutral" as const;
+}
+
+/** 收件箱与全部资料共享查询和行契约，但按各自任务展示状态、筛选与整理操作。 */
+export function WorkspaceResources({ api, view, folderId, initialTagId, initialCursor, folders, tags, revision, onCount, onExpired, onImport, onTagChange, onCursorChange }: Props) {
   const [page, setPage] = useState<ResourcePage>();
   const [tagId, setTagId] = useState(initialTagId ?? "");
-  const [cursor, setCursor] = useState<string>();
+  const [cursor, setCursor] = useState(initialCursor);
   const [selected, setSelected] = useState<string[]>([]);
   const [destination, setDestination] = useState("");
   const [reload, setReload] = useState(0);
   const [waiting, setWaiting] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [detail, setDetail] = useState<Classified>();
+  const [busyId, setBusyId] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
@@ -39,10 +53,7 @@ export function WorkspaceResources({ api, view, folderId, initialTagId, folders,
     }).catch((failure: unknown) => {
       if (!active) return;
       if (failure instanceof AuthRequestError && failure.status === 401) onExpired();
-      else {
-        setPage(undefined);
-        setError(workspaceError(failure));
-      }
+      else { setPage(undefined); setError(workspaceError(failure)); }
     }).finally(() => {
       if (active) setWaiting(false);
     });
@@ -50,7 +61,6 @@ export function WorkspaceResources({ api, view, folderId, initialTagId, folders,
   }, [api, view, cursor, folderId, tagId, revision, reload, onCount, onExpired]);
 
   useEffect(() => {
-    // 状态轮询保留当前页和用户选区，仅刷新服务端列表数据。
     if (error || !Object.values(page?.contentStatuses ?? {}).some((status) => status === "queued" || status === "fetching")) return;
     const timer = setTimeout(() => setReload((value) => value + 1), 3000);
     return () => clearTimeout(timer);
@@ -65,6 +75,7 @@ export function WorkspaceResources({ api, view, folderId, initialTagId, folders,
     setError("");
     setWaiting(true);
     setReload((value) => value + 1);
+    onCursorChange(next);
   }
 
   function showFailure(failure: unknown) {
@@ -72,10 +83,11 @@ export function WorkspaceResources({ api, view, folderId, initialTagId, folders,
     else setError(workspaceError(failure));
   }
 
-  async function organize(action: () => Promise<{ body: { changedCount: number; inboxCount: number } }>, success: string) {
+  async function organize(action: () => Promise<{ body: { changedCount: number; inboxCount: number } }>, success: string, id = "") {
     setError("");
     setNotice("");
     setBusy(true);
+    setBusyId(id);
     try {
       const { body } = await action();
       onCount(body.inboxCount);
@@ -85,155 +97,91 @@ export function WorkspaceResources({ api, view, folderId, initialTagId, folders,
       showFailure(failure);
     } finally {
       setBusy(false);
+      setBusyId("");
     }
   }
 
-  async function openDetail(item: Resource) {
+  async function retryExtraction(item: Resource) {
     setBusy(true);
+    setBusyId(item.id);
     setError("");
     try {
-      setDetail((await api.detail(item.id)).body);
+      await api.retryContent(item.id);
+      setReload((value) => value + 1);
+      setNotice("已重新加入正文提取队列。");
     } catch (failure) {
       showFailure(failure);
     } finally {
       setBusy(false);
+      setBusyId("");
     }
   }
 
   const disabled = waiting || busy;
-  return (
-    <section className="card real-resource-list">
-      <div className="bar">
-        <label>标签筛选<select value={tagId} disabled={disabled} onChange={(event) => {
-          setTagId(event.target.value);
-          setNotice("");
-          load();
-        }}>
-          <option value="">全部标签</option>
-          {tags.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>
-        <label>整理时移入专题<select value={destination} disabled={disabled}
-          onChange={(event) => setDestination(event.target.value)}>
-          <option value="">保留当前分类</option>
-          {folders.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-        </select></label>
-        <button type="button" disabled={disabled || activeSelection.length === 0}
-          onClick={() => organize(() => api.completeBatch(activeSelection, destination || null), "已整理")}>
-          批量整理（{activeSelection.length} 项）
-        </button>
-      </div>
-      {notice && <p role="status">{notice}</p>}
-      {error && <p role="alert">{error} <button type="button" onClick={() => load()}>重试</button></p>}
-      {waiting ? <p role="status">正在加载资料…</p> : page?.items.length === 0 ? (
-        <p className="empty">{view === "inbox" ? "当前没有待整理资料。" : "暂无符合条件的资料。"}</p>
-      ) : (
-        <ul className="real-resource-items">
-          {page?.items.map((item) => {
-            const pending = item.organizationStatus === "pending";
-            const title = resourceDisplayTitle(item, page.contentTitles?.[item.id]);
-            return (
-              <li key={item.id}>
-                {pending && <input type="checkbox" aria-label={`选择 ${title}`} disabled={disabled}
-                  checked={activeSelection.includes(item.id)} onChange={(event) => setSelected((previous) =>
-                    event.target.checked ? [...previous, item.id] : previous.filter((id) => id !== item.id))} />}
-                <IconTile type="网页" />
-                <div className="real-resource-title">
-                  <button type="button" className="title" onClick={() => openDetail(item)} disabled={disabled}>{title}</button>
-                  <small>{pending ? "待整理" : "已整理"}</small>
-                  <small>{webContentLabel(page.contentStatuses?.[item.id])}</small>
-                </div>
-                <div className="bar">
-                  {pending ? <button type="button" disabled={disabled}
-                    onClick={() => organize(() => api.complete(item.id, destination || null), "已整理")}>
-                    {destination ? "移入专题并完成整理" : "确认整理"}
-                  </button> : (
-                    <button type="button" disabled={disabled}
-                      onClick={() => organize(() => api.returnToInbox(item.id), "已放回收件箱")}>放回收件箱</button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
-      {!waiting && (cursor || page?.nextCursor) && <div className="bar">
+  const emptyTitle = tagId ? "没有符合当前标签的资料" : view === "inbox" ? "收件箱已整理完毕" : "还没有收藏资料";
+  const emptyDescription = tagId ? "可以清除标签筛选，或收藏一篇新的相关资料。"
+    : view === "inbox" ? "新收藏的网页会先进入这里，处理状态不会改变是否待整理。"
+      : "收藏第一篇网页，开始建立个人知识库。";
+
+  return <section className="card real-resource-list" aria-label={view === "inbox" ? "待整理资料" : "资料列表"}>
+    <div className="resource-list-header">
+      <div><h2>{view === "inbox" ? "待处理资料" : folderId ? "专题资料" : "资料库"}</h2>
+        <p>{view === "inbox" ? "先检查处理状态，再明确完成整理。" : "打开资料查看正文、AI 阅读辅助与来源。"}</p></div>
+      <label className="compact-filter">标签筛选<select value={tagId} disabled={disabled} onChange={(event) => {
+        setTagId(event.target.value);
+        setNotice("");
+        setSelected([]);
+        onTagChange(event.target.value);
+      }}><option value="">全部标签</option>{tags.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+    </div>
+
+    {activeSelection.length > 0 && <div className="resource-selection-bar">
+      <strong>已选择 {activeSelection.length} 项</strong>
+      <label>整理后移入<select value={destination} disabled={disabled} onChange={(event) => setDestination(event.target.value)}>
+        <option value="">保留当前分类</option>{folders.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select></label>
+      <button type="button" className="primary" disabled={disabled} onClick={() =>
+        organize(() => api.completeBatch(activeSelection, destination || null), "已整理")}>批量整理</button>
+      <button type="button" disabled={disabled} onClick={() => setSelected([])}>清除选择</button>
+    </div>}
+    {notice && <InlineNotice tone="success">{notice}</InlineNotice>}
+    {error && <InlineNotice tone="danger">{error} <button type="button" onClick={() => load()}>重试</button></InlineNotice>}
+
+    {waiting ? <LoadingBlock rows={4} label="正在加载资料" /> : page?.items.length === 0 ? <EmptyState title={emptyTitle}
+      description={emptyDescription} action={tagId ? <button type="button" onClick={() => { setTagId(""); onTagChange(""); }}>清除标签筛选</button>
+        : <button type="button" className="primary" onClick={onImport}>收藏网页</button>} /> : page ? <>
+      <ul className="real-resource-items">
+        {page.items.map((item) => {
+          const pending = item.organizationStatus === "pending";
+          const title = resourceDisplayTitle(item, page.contentTitles[item.id]);
+          const contentStatus = page.contentStatuses[item.id];
+          return <li key={item.id} className="workspace-resource-row">
+            <span className="resource-select">{pending ? <input type="checkbox" aria-label={`选择 ${title}`} disabled={disabled}
+              checked={activeSelection.includes(item.id)} onChange={(event) => setSelected((previous) =>
+                event.target.checked ? [...previous, item.id] : previous.filter((id) => id !== item.id))} /> : null}</span>
+            <a className="resource-open" href={`#${resourceDetailHash(item.id, location.hash)}`}>
+              <IconTile type="网页" /><span className="real-resource-title"><strong>{title}</strong><small>{sourceHost(item.url)}</small></span>
+            </a>
+            <div className="resource-statuses">
+              <StatusBadge tone={pending ? "warning" : "neutral"}>{pending ? "待整理" : "已整理"}</StatusBadge>
+              <StatusBadge tone={contentTone(contentStatus)}>{webContentLabel(contentStatus)}</StatusBadge>
+            </div>
+            <div className="resource-row-actions">
+              {contentStatus === "failed" && <button type="button" disabled={disabled} onClick={() => retryExtraction(item)}>
+                <RotateCcw size={14} />{busyId === item.id ? "正在提交…" : "重试提取"}</button>}
+              {pending ? <button type="button" className="row-primary-action" disabled={disabled}
+                onClick={() => organize(() => api.complete(item.id, null), "已整理", item.id)}>
+                <Check size={14} />{busyId === item.id ? "正在整理…" : "确认整理"}</button>
+                : <button type="button" disabled={disabled} onClick={() => organize(() => api.returnToInbox(item.id), "已放回收件箱", item.id)}>
+                  {busyId === item.id ? "正在放回…" : "放回收件箱"}</button>}
+            </div>
+          </li>;
+        })}
+      </ul>
+      {!waiting && (cursor || page.nextCursor) && <div className="resource-pagination">
         {cursor && <button type="button" disabled={disabled} onClick={() => load()}>返回首屏</button>}
-        {page?.nextCursor && <button type="button" disabled={disabled} onClick={() => load(page.nextCursor ?? undefined)}>下一页</button>}
+        {page.nextCursor && <button type="button" disabled={disabled} onClick={() => load(page.nextCursor ?? undefined)}>下一页</button>}
       </div>}
-      {detail && <ClassificationDialog key={detail.resource.id} item={detail} api={api} folders={folders} tags={tags}
-        onClose={() => {
-          setDetail(undefined);
-          setReload((value) => value + 1);
-        }} onSaved={(saved) => {
-          setDetail(saved);
-          setNotice("分类已保存。");
-          load();
-        }} />}
-    </section>
-  );
-}
-
-/** 概览、阅读和分类各自占一屏，分类提交后回到同一资料的概览。 */
-function ClassificationDialog({ item, api, folders, tags, onClose, onSaved }: {
-  item: Classified;
-  api: LibraryApi;
-  folders: Folder[];
-  tags: Tag[];
-  onClose: () => void;
-  onSaved: (item: Classified) => void;
-}) {
-  const [editing, setEditing] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
-
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const fields = new FormData(event.currentTarget);
-    setBusy(true);
-    setError("");
-    try {
-      // 以打开详情时的版本和关联为基础，过期编辑由服务端拒绝。
-      // 目录暂未加载到的现有关联仍需保留。
-      const missingFolders = item.folderIds.filter((id) => !folders.some((choice) => choice.id === id));
-      const missingTags = item.tagIds.filter((id) => !tags.some((choice) => choice.id === id));
-      const saved = await api.saveClassification(item.resource,
-        [...fields.getAll("folder").map(String), ...missingFolders],
-        [...fields.getAll("tag").map(String), ...missingTags]);
-      setEditing(false);
-      onSaved(saved.body);
-    } catch (failure) {
-      setError(workspaceError(failure));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal title={editing ? "编辑分类" : "资料详情"} close={onClose} className="resource-reader-dialog">
-      {!editing ? <WebReader resource={item.resource} api={api}
-        classifications={[
-          ...folders.filter((folder) => item.folderIds.includes(folder.id)).map((folder) => folder.name),
-          ...tags.filter((tag) => item.tagIds.includes(tag.id)).map((tag) => tag.name),
-        ]} onEdit={() => { setError(""); setEditing(true); }} /> :
-      <form className="real-workspace-form" onSubmit={submit}>
-        <fieldset>
-          <legend>专题</legend>
-          {folders.map((folder) => <label key={folder.id}><input type="checkbox" name="folder"
-            value={folder.id} defaultChecked={item.folderIds.includes(folder.id)} disabled={busy} />{folder.name}</label>)}
-          {folders.length === 0 && <p>还没有专题。</p>}
-        </fieldset>
-        <fieldset>
-          <legend>标签</legend>
-          {tags.map((tag) => <label key={tag.id}><input type="checkbox" name="tag"
-            value={tag.id} defaultChecked={item.tagIds.includes(tag.id)} disabled={busy} />{tag.name}</label>)}
-          {tags.length === 0 && <p>还没有标签。</p>}
-        </fieldset>
-        {error && <p role="alert">{error}</p>}
-        <div className="bar">
-          <button type="submit" className="primary" disabled={busy}>保存分类</button>
-          <button type="button" disabled={busy} onClick={() => setEditing(false)}>返回概览</button>
-        </div>
-      </form>}
-    </Modal>
-  );
+    </> : null}
+  </section>;
 }

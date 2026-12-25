@@ -165,15 +165,15 @@ export function TopicQuestions({ api, folderId, folderName, focusedTurnId, onExp
           {turn.answer.text && <p className="question-answer">{turn.answer.text}</p>}
           {turn.answer.insufficient && <p className="resource-meta">当前可核验的证据不足以支持跨资料比较。</p>}
           {turn.answer.partial && <p className="resource-meta">本次回答依据各篇网页的部分正文。</p>}
-          {turn.answer.citations.length > 0 && <details className="question-citations" open>
+          {turn.status === "ready" && turn.answer.text && <a className="note-action"
+            href={`#/notes/from-topic/${folderId}/${turn.id}`}>整理为笔记</a>}
+          {turn.answer.citations.length > 0 && <details className="question-citations">
             <summary>原文依据（{turn.answer.citations.length}）</summary>
             <ul>{turn.answer.citations.map(({ source, paragraph, quote }) => <li key={`${source.resourceId}.${paragraph}.${quote}`}>
               <blockquote>{quote}</blockquote>
               <a href={`#/topic-source/${folderId}/${source.resourceId}/${source.bodyVersion}/${paragraph}`}>{source.title} · 第 {paragraph} 段</a>
             </li>)}</ul>
           </details>}
-          {turn.status === "ready" && turn.answer.text && <a className="note-action"
-            href={`#/notes/from-topic/${folderId}/${turn.id}`}>整理为笔记</a>}
         </>}
       </li>)}
     </ol>
