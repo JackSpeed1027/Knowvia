@@ -1,0 +1,204 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Warm Editorial Studio Palette (inspired by Claude / Craft / Readwise / Notion) */
+  --bg-app: #f9f8f5;
+  --bg-sidebar: #f2f0eb;
+  --bg-surface: #ffffff;
+  --bg-subtle: #f3f1ec;
+  --bg-hover: #eae7e0;
+  --bg-active: #eceef7;
+  --bg-user-bubble: #eeece6;
+
+  --border-subtle: #e8e5dd;
+  --border-strong: #d5d1c7;
+
+  /* Crisp warm obsidian ink for effortless Chinese reading */
+  --text-primary: #1a1917;
+  --text-secondary: #4a4741;
+  --text-muted: #76726a;
+
+  /* Primary CTA = Refined Obsidian Ink (calm, expensive, never garish blue) */
+  --btn-primary-bg: #1e1d1a;
+  --btn-primary-hover: #33312c;
+  --btn-primary-text: #ffffff;
+
+  /* Brand Focus Accent = Composed Muted Indigo for links, active marks, AI highlights */
+  --accent: #3854b0;
+  --accent-hover: #2c4496;
+  --accent-soft: #eef1fa;
+  --accent-border: #ccd5f2;
+
+  --fact-text: #16653f;
+  --fact-bg: #ebf6ef;
+  --fact-border: #bddfcb;
+
+  --synth-text: #224d99;
+  --synth-bg: #edf2fb;
+  --synth-border: #c5d6f5;
+
+  --infer-text: #924c07;
+  --infer-bg: #fdf5e7;
+  --infer-border: #f0d2a2;
+
+  --danger-text: #b32824;
+  --danger-bg: #fcf0ef;
+  --danger-border: #f0c5c3;
+
+  --hl-yellow: rgba(250, 224, 120, 0.48);
+  --hl-green: rgba(145, 224, 178, 0.42);
+  --hl-blue: rgba(154, 198, 255, 0.42);
+  --hl-pink: rgba(249, 178, 200, 0.42);
+
+  --shadow-sm: 0 1px 2px rgba(24, 22, 18, 0.04);
+  --shadow-md: 0 6px 20px rgba(24, 22, 18, 0.07);
+  --shadow-lg: 0 16px 40px rgba(24, 22, 18, 0.13);
+}
+
+.dark {
+  --bg-app: #141413;
+  --bg-sidebar: #1a1a18;
+  --bg-surface: #1f1f1d;
+  --bg-subtle: #272623;
+  --bg-hover: #302f2b;
+  --bg-active: rgba(122, 150, 255, 0.15);
+  --bg-user-bubble: #2b2a26;
+
+  --border-subtle: #2e2d29;
+  --border-strong: #42403a;
+
+  --text-primary: #f1f0eb;
+  --text-secondary: #bab6ad;
+  --text-muted: #8f8b82;
+
+  --btn-primary-bg: #f1f0eb;
+  --btn-primary-hover: #dcdad3;
+  --btn-primary-text: #161614;
+
+  --accent: #7f9dff;
+  --accent-hover: #98b1ff;
+  --accent-soft: rgba(127, 157, 255, 0.15);
+  --accent-border: rgba(127, 157, 255, 0.34);
+
+  --fact-text: #65d99d;
+  --fact-bg: rgba(34, 139, 88, 0.2);
+  --fact-border: rgba(101, 217, 157, 0.34);
+
+  --synth-text: #8abaff;
+  --synth-bg: rgba(45, 114, 224, 0.2);
+  --synth-border: rgba(138, 186, 255, 0.34);
+
+  --infer-text: #f5be6b;
+  --infer-bg: rgba(196, 118, 14, 0.2);
+  --infer-border: rgba(245, 190, 107, 0.34);
+
+  --danger-text: #f58985;
+  --danger-bg: rgba(196, 52, 46, 0.2);
+  --danger-border: rgba(245, 137, 133, 0.34);
+
+  --hl-yellow: rgba(235, 198, 72, 0.28);
+  --hl-green: rgba(74, 196, 128, 0.25);
+  --hl-blue: rgba(96, 165, 250, 0.28);
+  --hl-pink: rgba(244, 114, 182, 0.26);
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-md: 0 8px 24px rgba(0, 0, 0, 0.42);
+  --shadow-lg: 0 18px 46px rgba(0, 0, 0, 0.56);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.font-mono-code {
+  font-family: "JetBrains Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* Primary calm obsidian CTA button */
+.btn-ink {
+  background-color: var(--btn-primary-bg);
+  color: var(--btn-primary-text);
+  transition: background-color 150ms ease, opacity 150ms ease;
+}
+.btn-ink:hover:not(:disabled) {
+  background-color: var(--btn-primary-hover);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Comfortable book-like Chinese reading prose */
+.reader-prose {
+  font-size: 16px;
+  line-height: 1.9;
+  color: var(--text-primary);
+}
+
+.reader-prose p {
+  margin-bottom: 1.25em;
+  line-height: 1.9;
+  color: var(--text-primary);
+}
+
+.reader-prose h2 {
+  font-size: 1.3rem;
+  font-weight: 600;
+  margin-top: 1.75em;
+  margin-bottom: 0.75em;
+  letter-spacing: -0.015em;
+  line-height: 1.4;
+}
+
+.reader-prose h3 {
+  font-size: 1.1rem;
+  font-weight: 600;
+  margin-top: 1.4em;
+  margin-bottom: 0.55em;
+}
+
+@keyframes softPulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+.animate-soft-pulse {
+  animation: softPulse 1.8s ease-in-out infinite;
+}
